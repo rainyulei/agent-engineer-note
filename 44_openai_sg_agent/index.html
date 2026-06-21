@@ -1,0 +1,140 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>新加坡 OpenAI 面经：平台型 Agent 架构</title>
+  <link rel="stylesheet" href="../assets/style.css">
+  <style>
+    .worked{background:#161b22;border-left:3px solid var(--ac,#58a6ff);border-radius:0 8px 8px 0;padding:0.9rem 1.1rem;margin:1rem 0;font-size:0.92rem;}
+    .worked h4{margin:0 0 0.5rem;font-size:0.95rem;color:var(--ac,#58a6ff);}
+  </style>
+</head>
+<body>
+<div class="container">
+
+  <nav class="breadcrumb">
+    <a href="../index.html">Index</a>
+    <span class="sep">/</span>
+    <span>44 新加坡 OpenAI 面经</span>
+  </nav>
+
+  <header class="page-header">
+    <span class="tag tag-surface">面试真题</span>
+    <h1>新加坡 OpenAI 面经：平台型 Agent 架构</h1>
+    <p class="subtitle">据传闻整理的新加坡 OpenAI 招聘风格。和刷题型面试不同，<strong>这里几乎全是"系统架构 + 业务判断"</strong>：能不能拆多层 agent 架构、懂不懂 Planning/Tool-use/Memory、有没有延迟/降级/指标的概念。一句话——<strong>要的不是只会 LangChain 的人，是能深挖 agent 架构、能讲业务的工程师</strong>。这一章围绕真实 case 走一遍。零公式、关键词锚定。</p>
+    <a class="depth-toggle" href="deep.html">Deep：分层延迟预算 / 模型路由实现 / Session 数据模型 / 平台框架设计 &rarr;</a>
+    <div class="callout callout-warn"><strong>来源说明：</strong>本章基于流传的面经帖整理，<strong>非 OpenAI 官方信息</strong>，岗位细节/招聘动机部分是帖子观点，不保证准确。当作"平台型 Agent 架构怎么考"的练习材料看，别当事实引用。</div>
+  </header>
+
+  <section class="step">
+    <span class="step-label">岗位类型</span>
+    <h2>三类岗各考什么</h2>
+    <table class="comparison">
+      <tr><th>岗位</th><th>侧重</th></tr>
+      <tr><td><strong>AI Scientist</strong></td><td>产品+研究结合：多轮对话系统设计、<strong>Agent 规划、复杂任务分解</strong></td></tr>
+      <tr><td><strong>Applied Research</strong></td><td>生成模型怎么商用、<strong>评估指标设计</strong>、prompt 调优</td></tr>
+      <tr><td><strong>Platform Engineer</strong></td><td><strong>API 优化、架构安全、多租户管理</strong>，基础设施 + 产品思维</td></tr>
+    </table>
+    <p class="note">共同点：都要求<strong>能拆 agent 多层架构、懂 Planning/Tool-use/Memory、能讲延迟/安全/系统性风险</strong>。底层目标据说是做"<strong>平台型 Agent 框架</strong>"且支持多语言——所以考的是平台/架构能力，不是单点调 API。</p>
+  </section>
+
+  <section class="step">
+    <span class="step-label">核心 Case</span>
+    <h2>设计一个零售 AI Agent 系统</h2>
+    <p class="lead">客户输入订单/退货问题，Agent 要<strong>实时调 API 查数据库</strong>，还得<strong>稳、准、抗幻觉</strong>。追问：模块怎么分层？怎么控幻觉？要不要 tool feedback？加 memory 后 session 怎么归一？这是整套面试的主轴，分层答：</p>
+    <div class="worked">
+      <h4>分层架构（这是面试官最想看的）</h4>
+      <strong>① LLM 层</strong>：理解用户意图、生成回复/决定调什么工具。可按难度<a href="../36_system_design/index.html" style="color:var(--ac)">模型路由</a>（简单 FAQ 走小模型、复杂走大模型）。<br>
+      <strong>② Routing 层</strong>：判断这条请求该走哪条路——纯 FAQ？查订单？走退货流程？转人工？<strong>先分诊再处理</strong>，别什么都丢给一个大 prompt。<br>
+      <strong>③ Retrieval 层</strong>：<a href="../09_rag/index.html" style="color:var(--ac)">RAG</a> 查政策文档/知识库（hybrid + rerank）。<br>
+      <strong>④ Tool 层</strong>：<a href="../10_agent/deep.html" style="color:var(--ac)">function calling</a> 实时查订单数据库/物流 API。<br>
+      <strong>⑤ Memory 层</strong>：<a href="../33_memory/index.html" style="color:var(--ac)">会话记忆</a>（这一单聊到哪了）+ 用户长期偏好。<br>
+      <strong>⑥ Guardrail/可观测层</strong>：<a href="../30_guardrails_safety/index.html" style="color:var(--ac)">护栏</a> + <a href="../35_observability/index.html" style="color:var(--ac)">trace/指标</a> 横切全程。<br>
+      → 答题主线：<strong>请求 → Routing 分诊 → (Retrieval 查政策 / Tool 查实时数据) → LLM 综合作答 → Guardrail 把关</strong>，全程有 memory 和 metrics。
+    </div>
+  </section>
+
+  <section class="step">
+    <span class="step-label">追问 1</span>
+    <h2>怎么控幻觉？要不要 tool feedback？</h2>
+    <ul>
+      <li><strong>能查的别让模型编</strong>：订单状态、退货政策一律<strong>走 Tool/RAG 取真实数据</strong>，prompt 强制"只依据查到的数据答、查不到就说不知道/转人工"。</li>
+      <li><strong>tool feedback（要）</strong>：工具返回（含<strong>可读的错误</strong>）回灌给模型，让它<strong>基于真实结果继续</strong>、或在失败时自我纠正重试——这是 agent 自愈的关键（见 <a href="../10_agent/deep.html" style="color:var(--ac)">第10章 §3</a>）。没有 tool feedback，模型就只能凭想象答，幻觉飙升。</li>
+      <li><strong>引用 + 校验</strong>：答案带数据来源；关键动作（发起退款）走结构化输出 + 校验 + 人工/规则确认。</li>
+    </ul>
+  </section>
+
+  <section class="step">
+    <span class="step-label">追问 2</span>
+    <h2>加 memory 后，session thread 怎么归一？</h2>
+    <div class="worked">
+      <h4>session 归一（多轮 + 多来源的难点）</h4>
+      问题：同一个用户可能<strong>多轮对话、多设备、甚至多个并发 thread</strong>，记忆怎么不乱、不串？<br>
+      做法：① 用稳定的 <strong>session id / 用户 id</strong> 作为记忆的 key，状态<strong>外置到 Redis/DB</strong>（服务无状态，见 <a href="../26_distributed_agents/index.html" style="color:var(--ac)">第26章</a>）；② <strong>区分层级</strong>——单 thread 的短期对话记忆 vs 跨 thread 的用户长期画像，<strong>别混</strong>（避免把 A 订单的上下文串到 B 订单）；③ 长对话<strong>摘要压缩</strong>、长期事实<strong>检索式取回</strong>（见 <a href="../33_memory/index.html" style="color:var(--ac)">第33章</a>）；④ 并发 thread 要有<strong>隔离</strong>，避免 <a href="../37_multi_agent/index.html" style="color:var(--ac)">上下文污染</a>。<br>
+      → "归一"的核心：<strong>用 id 锚定、状态外置、按层级隔离、按需检索</strong>，让多轮多源记忆既连贯又不串。
+    </div>
+  </section>
+
+  <section class="step">
+    <span class="step-label">面试官重点</span>
+    <h2>延迟 / 降级 / 指标（最区分人的地方）</h2>
+    <p class="lead">面试官明确看：你是只会 LangChain，还是<strong>对 latency、故障/降级、metrics 有概念</strong>。这是"工程师 vs 调包侠"的分水岭：</p>
+    <ul>
+      <li><strong>延迟（latency）</strong>：首 token 时间（TTFT）、整体响应时间；优化——流式输出、模型路由（简单走小模型）、<a href="../25_caching_redis/index.html" style="color:var(--ac)">缓存</a>、并行检索、<a href="../40_prompt_caching/index.html" style="color:var(--ac)">prompt caching</a>。</li>
+      <li><strong>故障 / 降级（fallback）</strong>：模型超时/挂了 → 切备用模型或返回兜底；工具失败 → 重试（带上限）/降级/转人工；某依赖连续失败 → <strong>熔断</strong>。重试要<strong>幂等</strong>（见 <a href="../26_distributed_agents/index.html" style="color:var(--ac)">第26章</a>）。</li>
+      <li><strong>指标（metrics）</strong>：<strong>正确率、工具调用数、响应时间</strong>，加用户 session 指标（解决率、转人工率、追问率）。用 <a href="../35_observability/index.html" style="color:var(--ac)">trace</a> 记录每步、能回放定位。</li>
+      <li><strong>多租户（Platform Engineer）</strong>：按租户限流/配额/隔离、成本归属、安全隔离。</li>
+    </ul>
+    <div class="callout"><strong>能讲清"我会用 LangGraph 编排有状态多步 agent、用 OpenAI function/tool calling、prompt 写成 structured 且控版本、有重试/fallback、盯 session 指标"——这就是这岗想要的画像</strong>。反面：只会"用 LangChain 拼个 chain 跑通 demo"。</div>
+  </section>
+
+  <section class="concept">
+    <h2>面试会这么问</h2>
+    <div class="interview-qa" onclick="this.classList.toggle('open')">
+      <div class="question">设计一个零售客服 AI Agent（查订单/退货），怎么分层？</div>
+      <div class="answer"><p>分层：<strong>LLM 层</strong>（理解+生成+决定调工具，按难度路由）→ <strong>Routing 层</strong>（先分诊：FAQ/查订单/退货/转人工）→ <strong>Retrieval 层</strong>（RAG 查政策）+ <strong>Tool 层</strong>（function calling 实时查订单 DB/物流）→ <strong>Memory 层</strong>（会话 + 用户画像）→ <strong>Guardrail/可观测层</strong>横切。主线：请求→分诊→(查政策/查实时数据)→综合作答→护栏把关，全程有 memory 和 metrics。重点是<strong>先分诊再处理、能查的别让模型编</strong>。</p></div>
+    </div>
+    <div class="interview-qa" onclick="this.classList.toggle('open')">
+      <div class="question">怎么控这个 agent 的幻觉？要不要 tool feedback？</div>
+      <div class="answer"><p>① 订单/政策一律<strong>走 Tool/RAG 取真实数据</strong>，prompt 强制"只依据查到的数据、查不到说不知道/转人工"；② <strong>tool feedback 要</strong>——把工具返回（含可读错误）回灌，让模型基于真实结果继续或失败时自纠重试，这是抗幻觉和自愈的关键，没有它模型只能凭空编；③ 答案带<strong>引用</strong>、关键动作（退款）走结构化+校验+确认。</p></div>
+    </div>
+    <div class="interview-qa" onclick="this.classList.toggle('open')">
+      <div class="question">加 memory 后 session thread 怎么归一？</div>
+      <div class="answer"><p>用稳定 <strong>session id/用户 id 作 key、状态外置 Redis/DB</strong>（服务无状态好扩）；<strong>区分短期对话记忆和长期用户画像、别混</strong>（避免 A 订单上下文串到 B）；长对话摘要压缩、长期事实检索取回；并发 thread 要隔离防上下文污染。核心：id 锚定 + 状态外置 + 分层隔离 + 按需检索，让多轮多源记忆连贯又不串。</p></div>
+    </div>
+    <div class="interview-qa" onclick="this.classList.toggle('open')">
+      <div class="question">这个 agent 系统你会盯哪些指标？怎么做降级？</div>
+      <div class="answer"><p>指标：<strong>正确率/解决率、工具调用数、响应时间（TTFT+总时长）、转人工率、追问率、成本</strong>，用 trace 记录每步可回放。降级：模型超时→切备用/兜底；工具失败→重试(带上限、幂等)/降级/转人工；依赖连续失败→<strong>熔断</strong>。延迟优化：流式、模型路由、缓存、prompt caching、并行检索。这些"latency/fallback/metrics"的概念正是面试官区分人的地方。</p></div>
+    </div>
+  </section>
+
+  <section class="concept">
+    <h2>别说错的话</h2>
+    <table class="comparison">
+      <tr><th>别这么说</th><th>为什么错</th></tr>
+      <tr><td class="bad">用 LangChain 拼个 chain 跑通就行</td><td>这岗要的是能拆多层架构、讲延迟/降级/指标的人，不是调包侠。</td></tr>
+      <tr><td class="bad">订单状态让模型自己答</td><td>能查的实时数据必须走 Tool，模型编=幻觉；要 tool feedback 回灌真实结果。</td></tr>
+      <tr><td class="bad">所有用户/thread 共用一份记忆</td><td>会串上下文（A 订单串到 B）；要按 id + 层级隔离。</td></tr>
+      <tr><td class="bad">系统设计只讲功能、不提指标和降级</td><td>面试官明确看 latency/fallback/metrics 的概念，这是分水岭。</td></tr>
+    </table>
+  </section>
+
+  <section class="sources">
+    <h2>Sources</h2>
+    <ul>
+      <li data-idx="1"><a href="../36_system_design/index.html">本站 — LLM System Design（分层/路由/延迟/成本）</a></li>
+      <li data-idx="2"><a href="../10_agent/deep.html">本站 — Agent 深入（tool feedback/规划）</a></li>
+      <li data-idx="3"><a href="../35_observability/index.html">本站 — 可观测/LLMOps（trace/指标/降级）</a></li>
+      <li data-idx="4"><a href="https://www.anthropic.com/engineering/building-effective-agents">Anthropic — Building Effective Agents（routing/分层）</a></li>
+    </ul>
+  </section>
+
+  <nav class="page-nav">
+    <a href="../43_kuaishou_agent/index.html"><span class="nav-label">&larr; 上一篇</span><span class="nav-title">快手 AI Agent 一面</span></a>
+    <a class="next" href="../45_tencent_agent/index.html"><span class="nav-label">下一篇 &rarr;</span><span class="nav-title">腾讯 Agent 二面</span></a>
+  </nav>
+
+</div>
+</body>
+</html>

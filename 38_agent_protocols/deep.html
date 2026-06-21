@@ -1,0 +1,250 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Agent 协议生态 — 更深一层</title>
+  <link rel="stylesheet" href="../assets/style.css">
+</head>
+<body>
+<div class="container">
+
+  <nav class="breadcrumb">
+    <a href="../index.html">Index</a>
+    <span class="sep">/</span>
+    <a href="index.html">38 Agent 协议生态</a>
+    <span class="sep">/</span>
+    <span>更深一层</span>
+  </nav>
+
+  <header class="page-header">
+    <span class="tag tag-deep">Deep</span>
+    <h1>Agent 协议生态：A2A 全生命周期 / 架构决策 / AG-UI / 互操作</h1>
+    <p class="subtitle">Surface 讲了"纵向 MCP + 横向 A2A"的心智模型和各协议定位。这一层深入 A2A 的协议细节（Task 状态机、Agent Card 字段、认证）、MCP vs A2A 的架构选型决策树、AG-UI 事件流、以及企业级多供应商 agent 系统的实战设计。</p>
+    <a class="depth-toggle" href="index.html">&larr; 返回 Surface</a>
+  </header>
+
+  <!-- §1 A2A 协议细节 -->
+  <section class="step">
+    <span class="step-label">§1 协议细节</span>
+    <h2>A2A 全生命周期</h2>
+
+    <h3>发现：Agent Card</h3>
+    <p>每个 A2A agent 在 <code>/.well-known/agent.json</code> 暴露自己的 Agent Card：</p>
+    <div class="code-block"><pre>{
+  "name": "procurement-agent",
+  "description": "企业采购自动化",
+  "url": "https://agents.vendor-a.com/a2a",
+  "version": "1.0.0",
+  "capabilities": {
+    "streaming": true,
+    "pushNotifications": true
+  },
+  "skills": [
+    {"id": "purchase-order", "name": "创建采购单", "description": "..."}
+  ],
+  "authentication": {
+    "schemes": ["oauth2"],
+    "credentials": "https://auth.vendor-a.com/.well-known/openid-configuration"
+  },
+  "signature": "..."  // v1.0 起支持签名防伪
+}</pre></div>
+    <p>关键字段：<code>skills</code>（声明能力供发现）、<code>authentication</code>（调用方怎么鉴权）、<code>signature</code>（签名后的 Card 可验证来源真实性，防 Agent Card 仿冒）。</p>
+
+    <h3>任务生命周期</h3>
+    <table class="comparison">
+      <tr><th>状态</th><th>含义</th><th>触发</th></tr>
+      <tr><td><code>submitted</code></td><td>任务已接收</td><td>tasks/send 成功</td></tr>
+      <tr><td><code>working</code></td><td>正在执行</td><td>agent 开始处理</td></tr>
+      <tr><td><code>input-needed</code></td><td>需要额外输入</td><td>agent 需要用户/调用方确认</td></tr>
+      <tr><td><code>completed</code></td><td>成功完成</td><td>返回 artifacts</td></tr>
+      <tr><td><code>failed</code> / <code>canceled</code></td><td>失败/取消</td><td>错误或主动取消</td></tr>
+    </table>
+
+    <h3>请求示例（JSON-RPC 2.0）</h3>
+    <div class="code-block"><pre>// tasks/send — 发起任务
+{
+  "jsonrpc": "2.0",
+  "method": "tasks/send",
+  "id": "req-001",
+  "params": {
+    "id": "task-abc123",
+    "message": {
+      "role": "user",
+      "parts": [{"type": "text", "text": "为项目 X 采购 50 台笔记本"}]
+    }
+  }
+}
+
+// 流式：tasks/sendSubscribe — SSE 推送进度
+// 多轮：同 task id 再次 tasks/send 传 input-needed 的回复</pre></div>
+
+    <h3>Artifact 交换</h3>
+    <p>Parts 类型：<code>TextPart</code>（纯文本）、<code>FilePart</code>（Base64/URI 文件）、<code>DataPart</code>（结构化 JSON）。agent 可在 completed 时返回多个 artifact，每个是 Part 数组。</p>
+
+    <h3>认证</h3>
+    <p>标准方案是 <strong>OAuth 2.0</strong>（client credentials 或 authorization code），Agent Card 中声明 OIDC discovery URL。v1.0 新增 <strong>签名 Agent Card</strong>：用非对称密钥签名整个 Card JSON，调用方验签确认 Card 未被篡改——防止 DNS 劫持或中间人伪造 Agent Card 钓鱼。</p>
+  </section>
+
+  <!-- §2 MCP vs A2A -->
+  <section class="step">
+    <span class="step-label">§2 架构决策</span>
+    <h2>MCP vs A2A：什么时候用哪个</h2>
+
+    <table class="comparison">
+      <tr><th>场景</th><th>选型</th><th>原因</th></tr>
+      <tr><td>单 agent + 全部工具自有</td><td>MCP only</td><td>无跨组织需求，MCP 最简</td></tr>
+      <tr><td>多 agent 但同一组织内部</td><td>MCP + 内部编排</td><td>信任域内不需要正式协议开销</td></tr>
+      <tr><td>跨组织/跨供应商 agent 协作</td><td>MCP + A2A</td><td>A2A 提供发现+委派+状态跟踪的标准契约</td></tr>
+      <tr><td>Agent 市场/平台</td><td>A2A 为主</td><td>第三方 agent 需标准接口注册和调用</td></tr>
+    </table>
+
+    <h3>三种架构模式</h3>
+    <div class="callout">
+      <strong>模式 A：MCP-only flat</strong> — 单 agent 通过 MCP 接多个 tool server。最简单，无 agent 间通信。<br>
+      <strong>模式 B：A2A supervisor/worker</strong> — 编排 agent 通过 A2A 委派子任务给专业 agent，每个 worker 内部用 MCP 接工具。跨组织标准。<br>
+      <strong>模式 C：Hybrid</strong> — 内部 agent 间用直接调用（同进程/gRPC），外部 agent 走 A2A。兼顾性能和互操作。
+    </div>
+
+    <h3>延迟与信任边界</h3>
+    <p><strong>延迟：</strong>A2A 每次委派至少一个 HTTP roundtrip（50-200ms），加上远端 agent 处理时间。对延迟敏感的内部调用应避免走 A2A。</p>
+    <p><strong>信任边界：</strong>MCP 通常在信任域内（你的 agent 信任你的 tool server）；A2A 跨信任域（外部 agent 不可完全信任）——所以 A2A 有签名、OAuth、Task 取消等安全机制。</p>
+  </section>
+
+  <!-- §3 AG-UI -->
+  <section class="step">
+    <span class="step-label">§3 AG-UI</span>
+    <h2>AG-UI：Agent 到前端的事件流协议</h2>
+
+    <p><strong>要解决的问题：</strong>agent 执行过程中有丰富的中间状态（正在调工具、正在思考、状态变化），普通 SSE 只能传纯文本 delta，前端无法区分"正在生成文字" vs "正在调用工具" vs "状态更新"。</p>
+
+    <h3>核心事件类型</h3>
+    <table class="comparison">
+      <tr><th>事件</th><th>用途</th></tr>
+      <tr><td><code>TextMessageStart/Delta/End</code></td><td>文本生成流（类似普通 SSE）</td></tr>
+      <tr><td><code>ToolCallStart/Delta/End</code></td><td>工具调用生命周期（前端可渲染为卡片/进度条）</td></tr>
+      <tr><td><code>StateSnapshot</code></td><td>agent 当前完整状态快照（状态机可视化）</td></tr>
+      <tr><td><code>Custom</code></td><td>自定义事件（业务特定 UI 更新）</td></tr>
+    </table>
+
+    <h3>vs 普通 SSE</h3>
+    <table class="comparison">
+      <tr><th></th><th>普通 SSE</th><th>AG-UI</th></tr>
+      <tr><td>结构</td><td>无类型 text delta</td><td>类型化事件，每种有 schema</td></tr>
+      <tr><td>前端</td><td>只能逐字渲染</td><td>可渲染工具卡片、进度、状态图</td></tr>
+      <tr><td>适合</td><td>简单聊天</td><td>复杂 agent UI（多步、可视化）</td></tr>
+    </table>
+
+    <p><strong>何时用：</strong>当你的前端不只是聊天气泡，还需要展示 agent 正在做什么（工具调用可视化、状态机进度、中间结果预览）。CopilotKit 原生集成 AG-UI。</p>
+  </section>
+
+  <!-- §4 互操作 -->
+  <section class="step">
+    <span class="step-label">§4 互操作</span>
+    <h2>互操作挑战与治理</h2>
+
+    <h3>为什么互操作难</h3>
+    <p>不同框架的状态模型完全不同：LangGraph 是图状态机、CrewAI 是角色+任务、AutoGen 是消息传递、Semantic Kernel 是 planner+skill。让它们互通，不能要求内部统一——只能在<strong>边界契约</strong>层面标准化。</p>
+
+    <h3>A2A 的解法</h3>
+    <p><strong>Task 作为通用契约：</strong>不管你内部用什么框架，对外只暴露 "我接受 Task、返回 Artifact"。调用方不关心你内部是 LangGraph 还是 CrewAI——黑盒执行，契约统一。这就是为什么 A2A 选了最小化的 Task 模型而不是试图统一内部状态。</p>
+
+    <h3>治理结构（2026）</h3>
+    <table class="comparison">
+      <tr><th>组织</th><th>管什么</th></tr>
+      <tr><td>Linux Foundation Agentic AI Foundation</td><td>MCP + A2A + ACP 统一治理、互通标准</td></tr>
+      <tr><td>各协议 TSC（技术指导委员会）</td><td>具体版本演进、breaking change 管理</td></tr>
+    </table>
+
+    <h3>企业关注点</h3>
+    <ul>
+      <li><strong>安全：</strong>Agent Card 签名验证来源真实性 + OAuth scope 限制能力范围 + Task 审计日志</li>
+      <li><strong>合规：</strong>跨 A2A 委派的完整审计链（谁委派了谁、传了什么数据、结果是什么）</li>
+      <li><strong>版本：</strong>Agent Card 含 version 字段，调用方可锁定版本或声明兼容范围</li>
+    </ul>
+  </section>
+
+  <!-- §5 实战 -->
+  <section class="step">
+    <span class="step-label">§5 实战设计</span>
+    <h2>多供应商 Agent 协作系统</h2>
+
+    <h3>场景</h3>
+    <p>企业有三个 agent：<strong>采购 agent</strong>（供应商 A 提供）、<strong>文档 agent</strong>（供应商 B 提供）、<strong>审批 agent</strong>（内部自建）。需要协作完成"采购审批→生成合同→归档"流程。</p>
+
+    <h3>架构</h3>
+    <div class="callout">
+      <strong>编排器</strong>（内部）通过 <strong>A2A</strong> 委派任务给外部 agent（采购、文档）<br>
+      ↕ 外部 agent 各自暴露 Agent Card + A2A endpoint<br>
+      <strong>审批 agent</strong>（内部）通过 <strong>MCP</strong> 接内部工具（OA 系统、邮件）<br>
+      ↕ 内部 agent 间直接调用（同集群 gRPC），不走 A2A 开销
+    </div>
+
+    <h3>信任设计</h3>
+    <ul>
+      <li>外部 agent endpoint 放 DMZ，通过 API Gateway 代理</li>
+      <li>OAuth scope 严格限制：采购 agent 只能读预算、创建 PO，不能审批</li>
+      <li>Agent Card 签名验证 + 定期轮换密钥</li>
+      <li>敏感数据不传给外部 agent（只传任务描述，不传员工个人信息）</li>
+    </ul>
+
+    <h3>可观测性</h3>
+    <p>跨 A2A 的 trace 穿透：编排器在 tasks/send 的 metadata 中注入 <code>trace-id</code>（类似 HTTP 的 W3C traceparent），外部 agent 在响应和日志中回传。统一 trace 视图看到完整委派链：编排器 → 采购 agent → 文档 agent → 审批 agent。</p>
+  </section>
+
+  <!-- §6 面试 -->
+  <section class="concept">
+    <h2>面试深追问</h2>
+    <div class="interview-qa" onclick="this.classList.toggle('open')">
+      <div class="question">A2A 的 Task 生命周期是什么？如果 agent 执行到一半需要用户确认怎么办？</div>
+      <div class="answer"><p>Task 状态机：<code>submitted → working → completed/failed/canceled</code>。如果需要额外输入，进入 <strong><code>input-needed</code></strong> 状态——agent 返回当前结果 + 需要的信息描述，调用方收到后可以用同 task id 再次 <code>tasks/send</code> 补充信息，agent 恢复到 working 继续执行。这就是 A2A 的多轮交互机制——不需要建新 task，同一个 task 内多次消息往返。</p></div>
+    </div>
+    <div class="interview-qa" onclick="this.classList.toggle('open')">
+      <div class="question">你怎么决定一个工具应该用 MCP 暴露还是包成独立 agent 用 A2A？</div>
+      <div class="answer"><p>判断标准：<strong>MCP tool</strong>——无状态、单步、确定性、同信任域内（如查数据库、发邮件、调 API）。<strong>A2A agent</strong>——有自己的推理循环、多步、可能需要 input-needed 交互、跨组织/需要独立部署和版本管理。简单说：工具是"干一件事就完"，agent 是"自己会思考、有状态、需要跟踪进度的"。如果一个功能需要自己的 LLM 推理或复杂编排逻辑，就应该是 agent 而非 tool。</p></div>
+    </div>
+    <div class="interview-qa" onclick="this.classList.toggle('open')">
+      <div class="question">跨组织 A2A 调用，安全怎么做？Agent Card 签名解决什么问题？</div>
+      <div class="answer"><p>三层：① <strong>传输安全</strong>——mTLS + OAuth 2.0 client credentials，确保调用方身份可信。② <strong>Agent Card 签名</strong>——用非对称密钥签名 Card JSON，调用方验签确认"这个 Agent Card 确实是该组织发布的"，防 DNS 劫持或 MITM 伪造 Card 钓鱼（类似 HTTPS 证书的作用）。③ <strong>Scope 最小权限</strong>——OAuth scope 限制 agent 能做的事，即使认证通过也只能调特定 skill。签名解决的核心问题：<strong>发现阶段的信任</strong>——确保你连的 agent 是你以为的那个 agent。</p></div>
+    </div>
+    <div class="interview-qa" onclick="this.classList.toggle('open')">
+      <div class="question">AG-UI 和普通 SSE 流式输出有什么区别？什么场景需要 AG-UI？</div>
+      <div class="answer"><p>普通 SSE 只有无类型的 text delta，前端只能逐字渲染。AG-UI 是<strong>类型化事件流</strong>：区分 TextMessage/ToolCall/StateSnapshot/Custom，每种有 Start/Delta/End 生命周期。前端可以把工具调用渲染为卡片、状态变化渲染为进度条、中间结果渲染为预览。<strong>需要的场景：</strong>agent UI 不只是聊天气泡——要展示多步执行过程、工具调用可视化、状态机图。纯 chatbot 用普通 SSE 够；复杂 copilot/agent 面板需要 AG-UI。</p></div>
+    </div>
+    <div class="interview-qa" onclick="this.classList.toggle('open')">
+      <div class="question">设计一个多供应商 agent 系统，怎么保证可观测性？trace 怎么穿透 A2A 边界？</div>
+      <div class="answer"><p>在 <code>tasks/send</code> 的 metadata 中注入分布式 trace context（类似 W3C traceparent header：trace-id + span-id + flags）。要求外部 agent 在响应的 Task 对象和日志中回传 trace-id。编排器收集所有 span 汇聚到统一 trace 系统（如 Jaeger/Tempo）。这样能看到完整委派链：谁调了谁、每步耗时、在哪失败。<strong>关键：</strong>A2A spec 本身不强制 trace 字段，需要在 metadata 扩展中约定——企业内部要制定"A2A trace 规范"作为接入条件。</p></div>
+    </div>
+  </section>
+
+  <!-- §7 别说错 -->
+  <section class="concept">
+    <h2>别说错的话（Deep 级）</h2>
+    <table class="comparison">
+      <tr><th>别这么说</th><th>为什么错</th></tr>
+      <tr><td class="bad">A2A 是同步请求-响应协议</td><td>A2A 支持 SSE 流式（tasks/sendSubscribe）和异步推送（push notifications），长任务不需要同步等待。</td></tr>
+      <tr><td class="bad">内部 agent 之间也必须走 A2A</td><td>A2A 有网络开销，同信任域内的 agent 直接调用（gRPC/函数调用）更快。A2A 解决的是跨组织互操作，不是所有 agent 通信。</td></tr>
+      <tr><td class="bad">AG-UI 是 A2A 的一部分</td><td>完全独立的协议。A2A 管 agent↔agent，AG-UI 管 agent↔frontend UI。层不同、解决的问题不同。</td></tr>
+      <tr><td class="bad">Agent Card 发现就够了，不需要签名</td><td>无签名的 Card 可被 DNS 劫持/MITM 伪造，调用方无法验证来源。签名是跨组织信任的基础。</td></tr>
+    </table>
+  </section>
+
+  <!-- Sources -->
+  <section class="sources">
+    <h2>Sources</h2>
+    <ul>
+      <li data-idx="1"><a href="https://github.com/a2aproject/A2A/blob/main/specification/json/a2a.json">A2A Protocol Specification (GitHub)</a></li>
+      <li data-idx="2"><a href="https://github.com/ag-ui-protocol/ag-ui">AG-UI Protocol Specification</a></li>
+      <li data-idx="3"><a href="https://www.linuxfoundation.org/press/linux-foundation-launches-agentic-ai-initiative">Linux Foundation Agentic AI Foundation Launch</a></li>
+      <li data-idx="4"><a href="https://developers.googleblog.com/en/a2a-agent-to-agent-protocol/">Google — A2A Protocol Blog</a></li>
+    </ul>
+  </section>
+
+  <nav class="page-nav">
+    <a href="../37_multi_agent/index.html"><span class="nav-label">&larr; 上一篇</span><span class="nav-title">Multi-Agent 编排</span></a>
+    <a class="next" href="../39_computer_use/index.html"><span class="nav-label">下一篇 &rarr;</span><span class="nav-title">Computer Use</span></a>
+  </nav>
+
+</div>
+</body>
+</html>

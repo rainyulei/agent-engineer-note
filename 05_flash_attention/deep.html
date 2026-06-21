@@ -1,0 +1,220 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>05 Deep：FlashAttention 的数学与工程</title>
+  <link rel="stylesheet" href="../assets/style.css">
+</head>
+<body>
+<div class="container">
+
+  <nav class="breadcrumb">
+    <a href="../index.html">Index</a>
+    <span class="sep">/</span>
+    <a href="index.html">05 FlashAttention</a>
+    <span class="sep">/</span>
+    <span>更深一层</span>
+  </nav>
+
+  <header class="page-header">
+    <span class="tag tag-deep">Deep Dive</span>
+    <h1>FlashAttention 的数学与工程</h1>
+    <p class="subtitle">Surface 讲了"省搬运不省计算"的直觉和分块/online softmax/重算三板斧。这一页拆开数学：IO 复杂度怎么推、online softmax 的更新公式为什么成立、block size 怎么选、FA2/FA3 各改了什么内核细节、以及和其他长序列方案的本质区别。</p>
+    <a class="depth-toggle" href="index.html">&larr; 回到图解版</a>
+  </header>
+
+  <!-- ═══ 1. IO 复杂度分析 ═══ -->
+  <section class="concept">
+    <h2>1. IO 复杂度：为什么 FlashAttention 更快的数学证明</h2>
+    <p>GPU kernel 的时间由 HBM 读写量决定（因为算力富余），所以衡量 attention 快慢看 <strong>HBM IO 次数</strong>，不看 FLOP。</p>
+
+    <div class="math">
+      <p><strong>标准 attention 的 HBM IO：</strong></p>
+      <p>读 Q, K, V 各 N&times;d &rarr; 3Nd</p>
+      <p>写 S = QK<sup>T</sup> (N&times;N) &rarr; N<sup>2</sup>，读回做 softmax &rarr; N<sup>2</sup>，写回 P &rarr; N<sup>2</sup>，读 P 和 V 算输出 &rarr; N<sup>2</sup> + Nd</p>
+      <p><strong>总 IO = &Theta;(Nd + N<sup>2</sup>)</strong></p>
+    </div>
+
+    <div class="math">
+      <p><strong>FlashAttention 的 HBM IO：</strong></p>
+      <p>Q, K, V 各被分成 &lceil;N/B&rceil; 块，每个 Q 块要和所有 K/V 块配对</p>
+      <p>每个 Q 块从 HBM 读 &lceil;N/B<sub>c</sub>&rceil; 次（每次读一个 K/V 块），Q 总共 &lceil;N/B<sub>r</sub>&rceil; 块</p>
+      <p>IO &asymp; N<sup>2</sup>d / B + Nd &asymp; <strong>&Theta;(N<sup>2</sup>d<sup>2</sup> / M)</strong>（其中 M = SRAM 大小，B &prop; M/d）</p>
+    </div>
+
+    <div class="key-point">
+      <span class="label">关键</span>
+      <span>标准 IO 有 N<sup>2</sup> 项（那张完整分数矩阵）；FlashAttention IO 是 N<sup>2</sup>d<sup>2</sup>/M。当 <strong>M &gt; d<sup>2</sup></strong> 时（几乎总是满足：d=128 &rarr; d<sup>2</sup>=16384&asymp;16K，SRAM=20MB&asymp;20M &gt;&gt; 16K），FlashAttention IO 严格更少。SRAM 越大，分母 M 越大，IO 越少 &mdash; 这就是为什么新卡（更大 SRAM）收益更大。</span>
+    </div>
+
+    <table class="comparison">
+      <tr><th></th><th>标准 Attention</th><th>FlashAttention</th></tr>
+      <tr><td>HBM IO</td><td>&Theta;(Nd + N<sup>2</sup>)</td><td>&Theta;(N<sup>2</sup>d<sup>2</sup> / M)</td></tr>
+      <tr><td>N=8192, d=128, M=20MB</td><td>~68M + ~67M = <strong>~135M</strong></td><td>~68M &times; 128<sup>2</sup> / 20M = <strong>~56M</strong></td></tr>
+      <tr><td>峰值工作内存</td><td>O(N<sup>2</sup>)（存完整 S 矩阵）</td><td>O(N)（只存一行的 running stats）</td></tr>
+      <tr><td>FLOP</td><td colspan="2">两者相同：O(N<sup>2</sup>d)</td></tr>
+    </table>
+  </section>
+
+  <!-- ═══ 2. Online Softmax 数学 ═══ -->
+  <section class="concept">
+    <h2>2. Online Softmax：从 3-pass 到 1-pass 的数学</h2>
+    <p>标准 softmax 对一行分数 s<sub>1..N</sub> 需要 <strong>3 次遍历</strong>：</p>
+
+    <div class="math">
+      <p><strong>Pass 1：</strong>m = max(s<sub>1</sub>, ..., s<sub>N</sub>)</p>
+      <p><strong>Pass 2：</strong>l = &sum; exp(s<sub>i</sub> - m)</p>
+      <p><strong>Pass 3：</strong>p<sub>i</sub> = exp(s<sub>i</sub> - m) / l，然后 o = &sum; p<sub>i</sub> &middot; v<sub>i</sub></p>
+    </div>
+
+    <p>每趟都要读完整数据 &rarr; 3 次 HBM 读。Online softmax 把这合并成 <strong>1 pass</strong>，逐块处理时维护三个累计量：</p>
+
+    <div class="math">
+      <p><strong>状态：</strong>(m, l, O) &mdash; 当前最大值、归一化分母、输出累加器</p>
+      <p><strong>处理新块 j（分数 S<sub>j</sub>，值 V<sub>j</sub>）：</strong></p>
+      <p>&nbsp;&nbsp;m<sub>new</sub> = max(m, max(S<sub>j</sub>))</p>
+      <p>&nbsp;&nbsp;l<sub>new</sub> = l &middot; exp(m - m<sub>new</sub>) + &sum; exp(S<sub>j</sub> - m<sub>new</sub>)</p>
+      <p>&nbsp;&nbsp;O<sub>new</sub> = O &middot; exp(m - m<sub>new</sub>) &middot; (l / l<sub>new</sub>) + exp(S<sub>j</sub> - m<sub>new</sub>) / l<sub>new</sub> &middot; V<sub>j</sub></p>
+    </div>
+
+    <div class="callout"><strong>为什么要 rescale（乘 exp(m - m<sub>new</sub>)）：</strong>之前的累加器是用旧的 max 算的，新块可能带来更大的 max。如果不修正，旧块的 exp 值相对于新 max 就"偏大"了。rescale 就是把旧结果乘以 exp(旧max - 新max) &lt; 1 来修正。<strong>不做 rescale 就等于标准 softmax 不减 max</strong> &mdash; 数值溢出 + 结果错误。</div>
+
+    <div class="key-point">
+      <span class="label">数值稳定性</span>
+      <span>减 max 是数值稳定性的保证（避免 exp 溢出）。Online 版本在每个块内减当前块 max，块间用 rescale 统一到全局 max。最终结果和标准 softmax <strong>bit-exact 相同</strong>（不是近似）。</span>
+    </div>
+  </section>
+
+  <!-- ═══ 3. Tiling 策略与 Block Size ═══ -->
+  <section class="concept">
+    <h2>3. Tiling 策略与 Block Size 选择</h2>
+    <p>分块的核心约束：<strong>一个 tile 的所有数据必须同时放进 SRAM</strong>。</p>
+
+    <div class="math">
+      <p><strong>SRAM 约束：</strong>B<sub>r</sub> &middot; d + B<sub>c</sub> &middot; d + B<sub>r</sub> &middot; B<sub>c</sub> &le; M</p>
+      <p>（Q 块 B<sub>r</sub>&times;d + K 块 B<sub>c</sub>&times;d + 分数块 B<sub>r</sub>&times;B<sub>c</sub>）</p>
+      <p>典型取值：d=128, M=192KB（一个 SM 的 shared memory）&rarr; B<sub>r</sub>=B<sub>c</sub>=64~128</p>
+    </div>
+
+    <table class="comparison">
+      <tr><th></th><th>FlashAttention-1</th><th>FlashAttention-2</th></tr>
+      <tr><td>外层循环</td><td>遍历 <strong>K/V 块</strong></td><td>遍历 <strong>Q 块</strong></td></tr>
+      <tr><td>内层循环</td><td>遍历 Q 块</td><td>遍历 K/V 块</td></tr>
+      <tr><td>并行维度</td><td>batch &times; heads</td><td class="highlight">batch &times; heads &times; <strong>Q 块数</strong></td></tr>
+      <tr><td>非矩阵乘开销</td><td>较多（rescale 在内层，频繁）</td><td class="highlight">优化掉大量非 matmul FLOP</td></tr>
+      <tr><td>SM 利用率</td><td>序列长时 SM 空闲多</td><td class="highlight">Q 块分到不同 SM，利用率高</td></tr>
+    </table>
+
+    <div class="callout"><strong>为什么反转循环更好：</strong>FA1 外层遍历 K/V，每个 K/V 块要更新<strong>所有 Q 块的输出</strong> &mdash; 写回次数多，且并行度只有 batch&times;heads（序列长时 GPU SM 空闲）。FA2 外层遍历 Q，每个 Q 块独立算完自己的 attention（内层扫 K/V），<strong>不同 Q 块之间无依赖</strong> &mdash; 可以分到不同 SM 上并行，并行度多了一个维度（序列方向的分块数），利用率大增。</div>
+  </section>
+
+  <!-- ═══ 4. FA3 硬件特化 ═══ -->
+  <section class="concept">
+    <h2>4. FA3：H100 硬件特化</h2>
+    <p>FA3 不改算法，而是针对 H100 的新硬件特性重写 kernel：</p>
+
+    <table class="comparison">
+      <tr><th>硬件特性</th><th>FA3 怎么用</th><th>效果</th></tr>
+      <tr><td><strong>TMA（Tensor Memory Accelerator）</strong></td><td>用专用硬件单元异步搬数据（HBM&rarr;SRAM），不占计算 warp</td><td>搬运和计算<strong>重叠</strong>，近乎隐藏 IO 延迟</td></tr>
+      <tr><td><strong>Warp Specialization</strong></td><td>把 warp 分成 producer（负责搬数据）和 consumer（负责算 matmul），流水线化</td><td>消除"等数据"和"等计算"的互相阻塞</td></tr>
+      <tr><td><strong>FP8 Tensor Core</strong></td><td>Block-level quantization：每个 tile 内算 FP8 matmul，用 per-block scale 保精度</td><td>Tensor Core 吞吐翻倍（相比 FP16）</td></tr>
+      <tr><td><strong>Pingpong Scheduling</strong></td><td>两组 warp 交替：一组算当前块时另一组预取下一块</td><td>进一步隐藏延迟，接近硬件峰值利用率</td></tr>
+    </table>
+
+    <div class="key-point">
+      <span class="label">本质</span>
+      <span>FA1 解决了"算法层面的 IO 问题"；FA2 解决了"并行度不够"；FA3 解决了"硬件利用率最后一公里" &mdash; 让 kernel 逼近 H100 的理论峰值。算法不变，工程做到极致。</span>
+    </div>
+  </section>
+
+  <!-- ═══ 5. 与其他长序列方案对比 ═══ -->
+  <section class="concept">
+    <h2>5. FlashAttention 与其他长序列方案的本质区别</h2>
+
+    <table class="comparison">
+      <tr><th>方案</th><th>精确/近似</th><th>注意力复杂度</th><th>核心思路</th><th>局限</th></tr>
+      <tr>
+        <td><strong>FlashAttention</strong></td>
+        <td class="highlight">精确</td>
+        <td>O(N<sup>2</sup>d) FLOP，O(N<sup>2</sup>d<sup>2</sup>/M) IO</td>
+        <td>换 IO 顺序，不换结果</td>
+        <td>FLOP 仍是平方，超长序列（>1M）算力还是瓶颈</td>
+      </tr>
+      <tr>
+        <td><strong>Ring Attention</strong></td>
+        <td class="highlight">精确</td>
+        <td>O(N<sup>2</sup>d / P)（P 台设备）</td>
+        <td>序列切分到多 GPU，每台只存 N/P 的 KV，环形传递</td>
+        <td>需多卡、通信开销、和 FA 正交（可组合）</td>
+      </tr>
+      <tr>
+        <td><strong>稀疏 Attention（BigBird/Longformer）</strong></td>
+        <td class="bad">近似</td>
+        <td>O(N&middot;w)（w=窗口+全局 token 数）</td>
+        <td>只算局部窗口 + 少数全局 token 的注意力</td>
+        <td>可能丢远距离依赖，pattern 需手动设计</td>
+      </tr>
+      <tr>
+        <td><strong>线性 Attention（RetNet/Mamba）</strong></td>
+        <td class="bad">近似（或不同机制）</td>
+        <td>O(Nd<sup>2</sup>) 或 O(Nd)</td>
+        <td>用核函数/RNN 替代 softmax attention</td>
+        <td>质量在部分任务不如标准 attention，生态不如 Transformer</td>
+      </tr>
+    </table>
+
+    <div class="callout"><strong>选型逻辑：</strong>FA 是"免费午餐"（不掉质量，直接替换 kernel），是所有 Transformer 推理/训练的默认选择。超长序列（>128K）可叠加 Ring Attention 做序列并行。稀疏/线性 attention 是更激进的架构改动，适合特定场景但不通用。</div>
+  </section>
+
+  <!-- ═══ 面试深追问 ═══ -->
+  <section class="concept">
+    <h2>面试深追问</h2>
+    <div class="interview-qa" onclick="this.classList.toggle('open')">
+      <div class="question">FlashAttention 的 IO 复杂度推导？为什么 SRAM 越大收益越大？</div>
+      <div class="answer"><p>标准 attention 的 HBM IO 是 &Theta;(Nd + N<sup>2</sup>)，其中 N<sup>2</sup> 来自完整分数矩阵的多次读写。FlashAttention 把 Q/K/V 分成大小 &prop; M/d 的块（M=SRAM），每个 Q 块要和所有 K/V 块配对，IO &asymp; N<sup>2</sup>d/B &asymp; <strong>&Theta;(N<sup>2</sup>d<sup>2</sup>/M)</strong>。当 M &gt; d<sup>2</sup>（几乎总满足）时严格优于标准。SRAM 越大 &rarr; 块越大 &rarr; 配对次数越少 &rarr; IO 分母 M 越大 &rarr; 读写越少。这就是新硬件（更大 SRAM）收益更大的原因。</p></div>
+    </div>
+    <div class="interview-qa" onclick="this.classList.toggle('open')">
+      <div class="question">online softmax 如何保证数值稳定性？能不能不要 rescale？</div>
+      <div class="answer"><p>online softmax 在每个块内用 <strong>减当前块 max</strong> 来防 exp 溢出；块间用 <strong>rescale（乘 exp(旧max - 新max)）</strong>统一到全局 max。不做 rescale 等价于标准 softmax 不减 max：exp(大数) 溢出到 inf/NaN，结果完全错误。rescale 的数学保证了最终结果和"先看到全行再算"的标准 softmax <strong>bit-exact 相同</strong>。核心不变量：任何时刻的累加器 O 满足 O = &sum; softmax(seen blocks) &middot; V，这是一个严格的数学恒等式。</p></div>
+    </div>
+    <div class="interview-qa" onclick="this.classList.toggle('open')">
+      <div class="question">FA2 相比 FA1 最关键的改进是什么？为什么反转循环顺序更好？</div>
+      <div class="answer"><p>最关键的改进是<strong>反转内外循环</strong>：FA1 外层遍历 K/V 块（每个 K/V 块要更新所有 Q 块输出，写回多、并行度只有 batch&times;heads）；FA2 外层遍历 Q 块（每个 Q 块独立扫完所有 K/V 后写回一次，不同 Q 块之间无依赖 &rarr; 可分到不同 SM 并行）。并行度多了 <strong>ceil(N/B<sub>r</sub>)</strong> 这个维度，长序列时 GPU SM 利用率大幅提升。此外 FA2 还减少了非 matmul FLOP（rescale 等操作的优化），让实际 kernel 更接近理论算力上限。</p></div>
+    </div>
+    <div class="interview-qa" onclick="this.classList.toggle('open')">
+      <div class="question">FlashAttention 在 decode 阶段有用吗？和 prefill 阶段的收益有什么不同？</div>
+      <div class="answer"><p>有用但收益模式不同。<strong>Prefill</strong> 时 Q 长度 = 整个 prompt（N 可能很大），分数矩阵是 N&times;N，FA 的 IO 节省非常显著。<strong>Decode</strong> 时每步只有 1 个新 Q token，分数矩阵是 1&times;S（S=已生成长度），没有 N&times;N 的大矩阵问题。decode 的瓶颈是 <strong>KV cache 读取</strong>（访存密集），FA 的分块策略仍能减少中间结果的写回，但收益远小于 prefill。实践中 decode 更受益于 <strong>KV 量化、PagedAttention、GQA</strong> 这些减少 KV 体积的手段。</p></div>
+    </div>
+    <div class="interview-qa" onclick="this.classList.toggle('open')">
+      <div class="question">如果让你在一个不支持 FlashAttention 的框架上优化 attention，你会怎么做？</div>
+      <div class="answer"><p>核心原则一样：<strong>减少 HBM 读写</strong>。具体：① <strong>算子融合（kernel fusion）</strong>：把 QK<sup>T</sup>、缩放、mask、softmax、&times;V 合成一个 kernel，避免中间结果写回 HBM（这是 FA 的最简版本）；② <strong>分块</strong>：如果不能写自定义 CUDA kernel，用框架的 <code>torch.utils.checkpoint</code> 做 gradient checkpointing（正向不存大矩阵、反向重算），至少省内存；③ <strong>用 GQA/MQA</strong> 从架构上减少 KV head 数，降低 attention 的 IO 基数；④ 检查框架是否支持 <code>scaled_dot_product_attention</code>（PyTorch 2.0+ 内置，底层调 FA 或 memory-efficient attention）。</p></div>
+    </div>
+  </section>
+
+  <!-- ═══ 别说错的话 ═══ -->
+  <section class="concept">
+    <h2>别说错的话（Deep 级）</h2>
+    <table class="comparison">
+      <tr><th>别这么说</th><th>为什么错</th></tr>
+      <tr><td class="bad">FlashAttention 的 IO 复杂度是 O(N)</td><td>IO 是 &Theta;(N<sup>2</sup>d<sup>2</sup>/M)，仍含 N<sup>2</sup>；降的是分母 M 带来的常数级改善（在典型参数下 &asymp; 2-4x），不是降阶。</td></tr>
+      <tr><td class="bad">online softmax 是近似算法，会引入误差</td><td>online softmax 通过 rescale 保证数学上 <strong>exact</strong>，最终结果和标准 3-pass softmax bit-exact 相同。</td></tr>
+      <tr><td class="bad">FA2 主要改进是支持了更多 head 类型</td><td>FA2 的核心改进是<strong>反转循环顺序</strong>增加并行度 + 减少非 matmul 开销。GQA/MQA 支持是附带的。</td></tr>
+      <tr><td class="bad">FlashAttention 让 decode 也变成 compute-bound</td><td>decode 的瓶颈是 KV cache 读取（访存密集），FA 改善有限。decode 仍是 memory-bound。</td></tr>
+    </table>
+  </section>
+
+  <!-- ═══ Sources ═══ -->
+  <section class="sources">
+    <h2>Sources</h2>
+    <ul>
+      <li data-idx="1"><a href="https://arxiv.org/abs/2205.14135">Dao et al., "FlashAttention: Fast and Memory-Efficient Exact Attention with IO-Awareness", 2022</a></li>
+      <li data-idx="2"><a href="https://arxiv.org/abs/2307.08691">Dao, "FlashAttention-2: Faster Attention with Better Parallelism and Work Partitioning", 2023</a></li>
+      <li data-idx="3"><a href="https://arxiv.org/abs/2407.08608">Shah et al., "FlashAttention-3: Fast and Accurate Attention with Asynchrony and Low-precision", 2024</a></li>
+      <li data-idx="4"><a href="https://arxiv.org/abs/1805.02867">Milakov &amp; Gimelshein, "Online normalizer calculation for softmax", 2018</a></li>
+    </ul>
+  </section>
+
+</div>
+</body>
+</html>

@@ -1,0 +1,96 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Looped Transformer / 潜空间推理</title>
+  <link rel="stylesheet" href="../assets/style.css">
+</head>
+<body>
+<div class="container">
+
+  <nav class="breadcrumb">
+    <a href="../index.html">Index</a>
+    <span class="sep">/</span>
+    <span>21 Looped Transformer</span>
+  </nav>
+
+  <header class="page-header">
+    <span class="tag tag-deep">前沿 · 研究阶段</span>
+    <h1>Looped Transformer：在"脑子里"想，而不是用文字想</h1>
+    <p class="subtitle">当前 <a href="../11_reasoning/index.html" style="color:var(--ac)">推理模型</a>把每一步思考都写成 token——慢、贵、受文字限制。一类新方向：<strong>在向量空间里多想几轮再出 token</strong>（潜空间推理）。这一章讲清它的两条做法（循环深度 / 连续思维）、和"堆层"的区别、以及一个绕不开的安全隐忧。零公式、关键词锚定。<strong>研究方向，未成产品标配</strong>。</p>
+    <a class="depth-toggle" href="deep.html">更深一层：数学推导/Coconut 机制/Depth Extrapolation/安全分析 &rarr;</a>
+  </header>
+
+  <section class="step">
+    <span class="step-label">是什么</span>
+    <h2>用"循环"换"深度"，在隐状态里推理</h2>
+    <p class="lead">普通 Transformer 是把<strong>不同的层</strong>一层层堆起来（见 <a href="../01_transformer_overview/index.html" style="color:var(--ac)">第一章</a>）。这类方法反过来：把<strong>同一组层反复跑 N 次</strong>，每次在隐状态上再加工一轮，<strong>想够了才吐 token</strong>。推理发生在<strong>向量（隐状态）层面</strong>——叫 <strong>latent reasoning（潜空间推理）</strong>，不必把每一步写成文字。它有个老祖宗：<strong>Universal Transformer</strong>（2018）就提出过"共享层 + 循环"的思路。</p>
+    <table class="comparison">
+      <tr><th>两条主要做法</th><th>怎么做</th></tr>
+      <tr><td><strong>Recurrent-depth（循环深度）</strong></td><td>把一组层在内部循环多次，循环次数 = "想多久"，可<strong>动态调</strong>（难题多绕几圈）。Geiping et al. 2025 是代表</td></tr>
+      <tr><td><strong>Coconut（连续思维链）</strong></td><td>不把思考写成 token，而是把模型上一步的<strong>隐状态直接当作下一步的输入</strong>，让"思维"在连续向量空间里流动，最后才解码成文字</td></tr>
+    </table>
+  </section>
+
+  <section class="step">
+    <span class="step-label">为什么有意思</span>
+    <h2>它想解决什么</h2>
+    <ul>
+      <li><strong>另一种 test-time compute：</strong>"想多久"= 循环几次，可<strong>动态调</strong>（呼应自适应计算 ACT 的老思想：简单输入早停、难输入多算）——把 <a href="../08_scaling_laws/index.html" style="color:var(--ac)">推理时算力</a>从"写更长 CoT"换成"内部多绕几圈"。</li>
+      <li><strong>省输出 token：</strong>中间步骤不落成文字，可能用更少输出 token 达到类似推理深度——直接省钱省延迟。</li>
+      <li><strong>不受文字带宽限制：</strong>文字是个窄通道（每步只能表达成离散词），隐向量信息量大得多——理论上"在向量里想"能表达文字难以表达的中间状态。</li>
+      <li><strong>不挑训练数据：</strong>循环深度方法不需要专门的思维链数据，普通数据训、推理时加循环就能提升多步推理。</li>
+    </ul>
+  </section>
+
+  <section class="step">
+    <span class="step-label">诚实 + 隐忧</span>
+    <h2>现状、代价、和一个安全问题</h2>
+    <div class="key-point"><span class="label">诚实标注</span><span>这是 <strong>2025–26 的活跃研究方向</strong>（recurrent-depth、Coconut、弹性深度等），不是主流产品标配。已知问题：<strong>训练不稳</strong>（循环容易梯度爆/消，有专门工作在解决）。知道动机和方向即可，别当成熟技术吹。</span></div>
+    <div class="callout callout-warn"><strong>一个绕不开的安全/可解释隐忧（高价值追问点）：</strong>当前 CoT 的一个意外好处是<strong>可监控</strong>——模型把推理写成文字，我们能读它的"草稿"、发现它是否在作弊/走偏（chain-of-thought monitoring）。潜空间推理把思考藏进向量里，<strong>连草稿都看不到了</strong>，对齐和安全监控会更难。这是它除性能外最被讨论的争议点。</div>
+  </section>
+
+  <section class="concept">
+    <h2>面试会这么问</h2>
+    <div class="interview-qa" onclick="this.classList.toggle('open')">
+      <div class="question">Looped Transformer / 潜空间推理想解决什么？和思维链有何不同？</div>
+      <div class="answer"><p>当前思维链把每步写成 token（慢、贵、受文字窄通道限制）。潜空间推理让推理发生在<strong>隐状态层面</strong>——把同一组层<strong>循环跑多次</strong>（recurrent-depth），或把上一步隐状态直接喂下一步（Coconut），"想够了"才出 token。好处：可动态调"想多久"（test-time compute 的另一种花法）、省输出 token、不受文字带宽限制、不需专门 CoT 数据。代价：训练不稳、<strong>更不可解释/更难监控</strong>，仍是研究方向。</p></div>
+    </div>
+    <div class="interview-qa" onclick="this.classList.toggle('open')">
+      <div class="question">它和"堆更多层"有什么区别？</div>
+      <div class="answer"><p>堆层是用<strong>更多不同的</strong>层、参数更多、深度固定；Looped 是把<strong>同一组</strong>层重复用，<strong>用循环换深度</strong>——参数不涨，靠推理时多绕几圈获得"更深"的计算，还能在推理时<strong>动态加循环次数</strong>（depth extrapolation，难题多想）。它的渊源是 Universal Transformer。</p></div>
+    </div>
+    <div class="interview-qa" onclick="this.classList.toggle('open')">
+      <div class="question">潜空间推理有什么安全上的担忧？</div>
+      <div class="answer"><p>当前文字 CoT 能被<strong>监控</strong>——我们能读模型的推理草稿、发现它有没有走偏或作弊。潜空间推理把思考藏在向量里，<strong>看不到草稿</strong>，对齐和安全审查更难。所以它在"省钱提速"之外，还带来"可解释性/可监控性下降"的权衡，这是研究界明确讨论的点。</p></div>
+    </div>
+  </section>
+
+  <section class="concept">
+    <h2>别说错的话</h2>
+    <table class="comparison">
+      <tr><th>别这么说</th><th>为什么错</th></tr>
+      <tr><td class="bad">Looped Transformer 已是主流推理方案</td><td>是 2025–26 研究方向，训练不稳等问题未完全解决，非产品标配。</td></tr>
+      <tr><td class="bad">循环深度=堆更多层</td><td>堆层是更多不同层、参数涨；循环是同一组层重复用、参数不涨。</td></tr>
+      <tr><td class="bad">潜空间推理只有好处</td><td>看不到推理草稿 → 可解释性/安全监控下降，是真实代价。</td></tr>
+    </table>
+  </section>
+
+  <section class="sources">
+    <h2>Sources</h2>
+    <ul>
+      <li data-idx="1"><a href="https://arxiv.org/abs/2502.05171">Geiping et al., "Scaling Test-Time Compute with Latent Reasoning (Recurrent Depth)", 2025</a></li>
+      <li data-idx="2"><a href="https://arxiv.org/abs/2412.06769">Hao et al., "Training LLMs to Reason in a Continuous Latent Space (Coconut)", 2024</a></li>
+      <li data-idx="3"><a href="https://arxiv.org/abs/1807.03819">Dehghani et al., "Universal Transformers", 2018</a></li>
+    </ul>
+  </section>
+
+  <nav class="page-nav">
+    <a href="../11_reasoning/index.html"><span class="nav-label">&larr; 相关</span><span class="nav-title">Reasoning 推理</span></a>
+    <a class="next" href="../22_liquid_networks/index.html"><span class="nav-label">下一篇 &rarr;</span><span class="nav-title">液态神经网络</span></a>
+  </nav>
+
+</div>
+</body>
+</html>

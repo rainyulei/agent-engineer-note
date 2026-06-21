@@ -1,0 +1,109 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>世界模型 World Models</title>
+  <link rel="stylesheet" href="../assets/style.css">
+</head>
+<body>
+<div class="container">
+
+  <nav class="breadcrumb">
+    <a href="../index.html">Index</a>
+    <span class="sep">/</span>
+    <span>23 世界模型</span>
+  </nav>
+
+  <header class="page-header">
+    <span class="tag tag-deep">前沿 · 研究方向</span>
+    <h1>世界模型：让 AI 在"脑内"预演后果</h1>
+    <p class="subtitle">World Model = 让模型学一个"世界怎么运作"的内部模拟器，能预测"如果这么做、接下来会发生什么"，从而在脑内<strong>规划和想象</strong>，而不只是续写文字。被视为通向更强 agent / 具身智能的一条路。这一章讲清它和 LLM 的本质区别、几条技术路线、以及"LLM 算不算世界模型"这个争议。零公式、关键词锚定。<strong>定义宽泛、仍在演进</strong>。</p>
+    <a class="depth-toggle" href="deep.html">更深一层：Model-Based RL/DreamerV3/JEPA/视频世界模型/LLM争议 &rarr;</a>
+  </header>
+
+  <section class="step">
+    <span class="step-label">是什么</span>
+    <h2>学一个"预测下一状态"的内部模拟器</h2>
+    <p class="lead">核心想法：模型学习环境的<strong>动态规律</strong>——给定<strong>当前状态 + 一个动作</strong>，预测<strong>下一个状态</strong>。有了这个内部模拟器，agent 就能在"想象的世界"里<strong>试错、向前推演、规划</strong>，而不必每一步都去真实世界尝试（真实试错慢、贵、有风险）。这和 LLM 只"续写文字"不同——它建模的是<strong>世界的因果/物理</strong>。</p>
+    <div class="callout">经典出处：Ha &amp; Schmidhuber 的 "World Models"（2018）——agent 先学环境的压缩表示和预测模型，再<strong>在这个"梦境"里训练策略</strong>（DreamerV3 把这套发扬光大：几乎全程在想象里学，真实交互极少）。这就是 <strong>model-based RL（基于模型的强化学习）</strong>的核心——有了世界模型，就能"先想后做"。</div>
+  </section>
+
+  <section class="step">
+    <span class="step-label">关键分歧</span>
+    <h2>预测像素 vs 预测抽象表示</h2>
+    <p class="lead">世界模型最大的技术分歧是：<strong>预测到多细</strong>？</p>
+    <table class="comparison">
+      <tr><th>路线</th><th>预测什么</th><th>取舍</th></tr>
+      <tr><td><strong>像素级</strong>（视频世界模型）</td><td>直接预测下一帧画面</td><td>直观、能生成可看的环境；但要算每个像素，<strong>很贵、且浪费在无关细节上</strong></td></tr>
+      <tr><td class="highlight"><strong>抽象表示级</strong>（JEPA 一脉）</td><td>不预测像素，预测<strong>世界的抽象表示</strong>（"会发生什么"而非"长什么样"）</td><td>LeCun 力推：更高效、更抓本质，不浪费在预测无关纹理上；但没有可看的画面</td></tr>
+    </table>
+    <p class="note">为什么这分歧重要：人脑预演"杯子会掉下去摔碎"时，并不会在脑里渲染每一个像素，而是预测<strong>结果和后果</strong>。JEPA 主张机器也该如此——这是"世界模型该学什么粒度"的核心争论。</p>
+  </section>
+
+  <section class="step">
+    <span class="step-label">现代形态</span>
+    <h2>2025–26 的几条路线</h2>
+    <table class="comparison">
+      <tr><th>路线</th><th>在做什么</th></tr>
+      <tr><td>视频世界模型 / 可交互环境</td><td>看海量视频学"物理/动态"，能<strong>生成可交互的环境</strong>（给动作→出下一帧），用于游戏、仿真（Genie 式"生成可玩世界"）</td></tr>
+      <tr><td>机器人 / 具身</td><td>给机器人一个能"预演动作后果"的内部模型，先想后做，减少真实试错（Dreamer 系）</td></tr>
+      <tr><td>抽象表示路线（JEPA）</td><td>在表示空间预测而非像素，更高效、更抓本质</td></tr>
+      <tr><td>和 LLM 结合</td><td>给 <a href="../10_agent/index.html" style="color:var(--ac)">agent</a> 补一个"会预演后果"的世界模型，超越纯语言推理</td></tr>
+    </table>
+  </section>
+
+  <section class="step">
+    <span class="step-label">争议 + 诚实</span>
+    <h2>"LLM 算不算世界模型"，以及现状</h2>
+    <div class="callout callout-warn"><strong>一个热门争论：</strong>有人说大 LLM 已经隐式学到了某种世界模型（它能合理预测"松手后杯子会掉"，说明内部有物理常识）；反对者说 LLM 学的是<strong>文本里的统计相关</strong>、不是真正的因果/物理模型，遇到没见过的情形会露馅（缺乏稳健的因果理解）。这个问题没有定论，是面试里能体现思辨深度的点——稳妥说法：LLM 有<strong>部分</strong>从文本里习得的世界知识，但是否构成"真正的世界模型"仍有争议。</div>
+    <div class="key-point"><span class="label">诚实标注</span><span>"世界模型"是个<strong>宽泛的研究方向</strong>，各家定义和路线不同（视频生成、机器人仿真、抽象表示…），<strong>离通用落地还早</strong>。它常被当作"通向更通用智能/具身智能"的关键拼图，但目前更多在研究和特定领域（游戏、机器人）。知道<strong>动机（让 AI 能预演后果、规划）</strong>、像素 vs 抽象的分歧、和上面那个争论即可。</span></div>
+  </section>
+
+  <section class="concept">
+    <h2>面试会这么问</h2>
+    <div class="interview-qa" onclick="this.classList.toggle('open')">
+      <div class="question">世界模型是什么？和 LLM 有什么区别？</div>
+      <div class="answer"><p>世界模型学的是<strong>"给定状态+动作→下一状态"的环境动态</strong>，让 agent 能在内部模拟里<strong>预演后果、规划</strong>（model-based RL，如 Dreamer 在"梦境"里训策略）。LLM 主要建模"下一个词"、擅长语言；世界模型建模"世界怎么变"、擅长预测与规划。前沿方向是给 agent 补上世界模型，让它不只会说，还能"想清楚这么做会怎样"。</p></div>
+    </div>
+    <div class="interview-qa" onclick="this.classList.toggle('open')">
+      <div class="question">为什么世界模型对 agent / 机器人重要？</div>
+      <div class="answer"><p>真实世界试错<strong>慢、贵、有风险</strong>。有了能预测后果的世界模型，agent 可以先在"脑内/仿真"里推演和规划，挑好动作再执行——大幅减少真实试错。Dreamer 这类几乎全程在想象里学习、极少真实交互，对机器人、自动驾驶尤其关键。</p></div>
+    </div>
+    <div class="interview-qa" onclick="this.classList.toggle('open')">
+      <div class="question">世界模型要预测像素还是抽象表示？</div>
+      <div class="answer"><p>两条路：<strong>像素级</strong>（视频世界模型，直接预测下一帧，直观能生成可看环境，但贵、浪费在无关细节）；<strong>抽象表示级</strong>（JEPA，预测"会发生什么"而非"长什么样"，更高效抓本质，但没有可看画面）。LeCun 力推抽象路线，理由是人预演后果时也不渲染每个像素、只预测结果。这是"该学什么粒度"的核心分歧。</p></div>
+    </div>
+    <div class="interview-qa" onclick="this.classList.toggle('open')">
+      <div class="question">LLM 算世界模型吗？</div>
+      <div class="answer"><p>有争议。支持方：大 LLM 能合理预测物理后果（松手杯子会掉），说明隐式学到了某种世界知识。反对方：它学的是<strong>文本统计相关</strong>、不是稳健的因果/物理模型，遇到没见过的情形会露馅。稳妥说法：LLM 有<strong>部分</strong>从文本习得的世界知识，但是否构成"真正的世界模型"没有定论。</p></div>
+    </div>
+  </section>
+
+  <section class="concept">
+    <h2>别说错的话</h2>
+    <table class="comparison">
+      <tr><th>别这么说</th><th>为什么错</th></tr>
+      <tr><td class="bad">LLM 就是世界模型</td><td>LLM 主要建模语言；是否构成真正的世界模型有争议，遇生情形会露馅。</td></tr>
+      <tr><td class="bad">世界模型已经通用落地了</td><td>仍是研究方向、定义宽泛，主要在游戏/机器人等特定领域。</td></tr>
+      <tr><td class="bad">世界模型必须预测每个像素</td><td>抽象表示路线（JEPA）主张预测本质而非像素，更高效。</td></tr>
+    </table>
+  </section>
+
+  <section class="sources">
+    <h2>Sources</h2>
+    <ul>
+      <li data-idx="1"><a href="https://arxiv.org/abs/1803.10122">Ha &amp; Schmidhuber, "World Models", 2018</a></li>
+      <li data-idx="2"><a href="https://arxiv.org/abs/2301.04104">Hafner et al., "DreamerV3", 2023</a></li>
+      <li data-idx="3"><a href="https://openreview.net/forum?id=BZ5a1r-kVsf">LeCun, "A Path Towards Autonomous Machine Intelligence (JEPA)", 2022</a></li>
+    </ul>
+  </section>
+
+  <nav class="page-nav">
+    <a href="../22_liquid_networks/index.html"><span class="nav-label">&larr; 上一篇</span><span class="nav-title">液态神经网络</span></a>
+    <a class="next" href="../index.html"><span class="nav-label">回到目录 &rarr;</span><span class="nav-title">Index</span></a>
+  </nav>
+
+</div>
+</body>
+</html>

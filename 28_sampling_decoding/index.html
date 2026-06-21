@@ -1,0 +1,138 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>采样与解码参数</title>
+  <link rel="stylesheet" href="../assets/style.css">
+  <style>
+    .worked{background:#161b22;border-left:3px solid var(--ac,#58a6ff);border-radius:0 8px 8px 0;padding:0.9rem 1.1rem;margin:1rem 0;font-size:0.92rem;}
+    .worked h4{margin:0 0 0.5rem;font-size:0.95rem;color:var(--ac,#58a6ff);}
+  </style>
+</head>
+<body>
+<div class="container">
+
+  <nav class="breadcrumb">
+    <a href="../index.html">Index</a>
+    <span class="sep">/</span>
+    <span>28 采样与解码</span>
+  </nav>
+
+  <header class="page-header">
+    <span class="tag tag-surface">应用开发</span>
+    <h1>采样与解码参数：temperature / top-p 到底在调什么</h1>
+    <p class="subtitle">模型每一步输出的是<strong>下一个词的概率分布</strong>（<a href="../01_transformer_overview/index.html" style="color:var(--ac)">第一章</a>）。采样参数决定<strong>怎么从这个分布里挑词</strong>——控制"确定性 vs 创造性"的旋钮，调 agent 天天用。这一章把每个参数对分布做了什么<strong>用小数字走一遍</strong>。零公式、关键词锚定。</p>
+    <a class="depth-toggle" href="deep.html">更深一层：Softmax 温度数学/Speculative Decoding 证明/Beam Search &rarr;</a>
+  </header>
+
+  <section class="step">
+    <span class="step-label">核心</span>
+    <h2>模型给的是分布，采样决定怎么挑</h2>
+    <p class="lead">每生成一个词，模型先给出"每个候选词的概率"（对词表里几万个词都打分、过 softmax）。怎么从这个分布里挑出一个词，就是"解码策略"。最基础的两端：</p>
+    <ul>
+      <li><strong>Greedy（贪心）：</strong>每次都挑概率最高的那个。确定、可复现，但<strong>呆板、易重复、易陷入死循环</strong>（"的的的的"）。</li>
+      <li><strong>采样（sampling）：</strong>按概率随机挑——概率高的更可能被选中，但低概率的也有机会。更多样、更像人话。</li>
+    </ul>
+    <p>下面所有参数（temperature/top-p/top-k…）都是在<strong>采样之前先改造这个分布</strong>，控制"挑得多保守 vs 多大胆"。</p>
+  </section>
+
+  <section class="step">
+    <span class="step-label">temperature</span>
+    <h2>temperature：把分布"压尖"还是"摊平"</h2>
+    <div class="worked">
+      <h4>用小数字看 temperature 怎么改造分布</h4>
+      假设原始三个候选词的概率：A=0.6, B=0.3, C=0.1。<br>
+      <strong>低温（如 0.5）→ 压尖：</strong>差距被放大 → 约 A=0.8, B=0.18, C=0.02。几乎总挑 A，更确定、更保守。<br>
+      <strong>高温（如 2.0）→ 摊平：</strong>差距被压缩 → 约 A=0.45, B=0.33, C=0.22。B、C 翻盘机会大增，更随机、更有创造性（也更容易跑偏）。<br>
+      <strong>temperature=0 → 退化成 greedy</strong>（永远挑最大的）。
+    </div>
+    <p>一句话：temperature 调的是分布的"陡峭/平缓"。低温=尖=确定，高温=平=随机。</p>
+  </section>
+
+  <section class="step">
+    <span class="step-label">截断采样</span>
+    <h2>top-p 和 top-k：先砍掉长尾再采</h2>
+    <p class="lead">词表几万个词，哪怕每个概率很低，加起来的"长尾"也不小——直接采可能采到很离谱的词。top-p / top-k 先<strong>把候选集砍小</strong>再采：</p>
+    <div class="worked">
+      <h4>同一组候选，两种砍法</h4>
+      候选（按概率排）：the=0.5, a=0.2, cat=0.15, dog=0.1, …长尾共 0.05。<br>
+      <strong>top-k=2：</strong>只留概率最高的 <strong>固定 2 个</strong>（the, a），其余归零再采。简单粗暴。<br>
+      <strong>top-p=0.9（核采样）：</strong>从高到低累加直到 ≥0.9 → the(0.5)+a(0.2)+cat(0.15)+dog(0.1)=0.95 ≥0.9，留这 4 个。<strong>候选集大小随分布动态变</strong>——模型很确定时（一个词 0.95）就只留 1 个，模型犹豫时（很多词差不多）就留很多个。比 top-k 更聪明，最常用。
+    </div>
+    <table class="comparison">
+      <tr><th>参数</th><th>怎么砍</th><th>特点</th></tr>
+      <tr><td><strong>top-k</strong></td><td>只留概率最高的<strong>固定 k 个</strong></td><td>简单；但分布陡/平时都用同样个数，不灵活</td></tr>
+      <tr><td><strong>top-p（核采样）</strong></td><td>留"累计概率达 p 的<strong>最小候选集</strong>"</td><td>候选集大小<strong>动态自适应</strong>，最常用（0.9~1）</td></tr>
+      <tr><td><strong>min-p</strong>（较新）</td><td>砍掉"概率低于 最高概率×min_p"的词</td><td>更稳健，高温下也不易采到离谱词</td></tr>
+    </table>
+  </section>
+
+  <section class="step">
+    <span class="step-label">其余参数</span>
+    <h2>重复惩罚 / max tokens / seed</h2>
+    <ul>
+      <li><strong>重复惩罚（frequency / presence penalty）：</strong>对<strong>已经出现过</strong>的词调低其概率，减少啰嗦/复读。frequency penalty 按出现次数递增惩罚，presence penalty 只要出现过就罚。长输出复读严重时小幅加。</li>
+      <li><strong>max tokens / stop：</strong>输出长度上限 / 遇到指定停止串就停。控成本、控格式边界。</li>
+      <li><strong>seed：</strong>固定随机种子，让采样在<strong>相同条件下</strong>尽量可复现（但见下：仍不保证逐字一致）。</li>
+    </ul>
+  </section>
+
+  <section class="step">
+    <span class="step-label">实战</span>
+    <h2>agent 里怎么设</h2>
+    <ul>
+      <li><strong>要稳定/可复现的任务</strong>（分类、抽取、<a href="../29_structured_output/index.html" style="color:var(--ac)">结构化输出</a>、工具参数）→ <strong>低 temperature（0~0.3）</strong>，减少花活。</li>
+      <li><strong>要多样/创意</strong>（头脑风暴、文案多版本）→ 高 temperature / 适当 top-p。</li>
+      <li><strong>别同时把 temperature 和 top-p 都调极端</strong>——两个都在控随机性，叠加容易失控；一般固定一个、调另一个。</li>
+    </ul>
+    <div class="callout callout-warn"><strong>temperature=0 也不保证逐字一致（高频考点）：</strong>就算贪心解码，生产里仍可能每次结果略有不同。原因：<strong>批处理</strong>（你的请求和别人拼成不同的 batch，浮点累加顺序变）、GPU 浮点<strong>非结合性</strong>、MoE 路由受 batch 影响、硬件/版本差异。所以"temp=0 = 完全确定可复现"是错的——它只是"尽量确定"。要严格复现很难，别在测试里强依赖逐字相等。</div>
+  </section>
+
+  <section class="concept">
+    <h2>面试会这么问</h2>
+    <div class="interview-qa" onclick="this.classList.toggle('open')">
+      <div class="question">temperature 和 top-p 分别在做什么？怎么配合？</div>
+      <div class="answer"><p>模型输出的是下一个词的概率分布。<strong>temperature</strong> 调分布的陡峭度——低温"压尖"（更确定，差距放大）、高温"摊平"（更随机，长尾翻盘）。<strong>top-p（核采样）</strong>先砍掉长尾：留"累计概率到 p 的最小候选集"，候选集大小<strong>随分布动态变</strong>（模型确定时留少、犹豫时留多）。一般<strong>固定一个、调另一个</strong>，别两个都调极端（都在控随机性，会叠加失控）。</p></div>
+    </div>
+    <div class="interview-qa" onclick="this.classList.toggle('open')">
+      <div class="question">top-p 和 top-k 有什么区别？为什么 top-p 更常用？</div>
+      <div class="answer"><p>top-k 留<strong>固定 k 个</strong>最高概率候选；top-p 留<strong>累计概率达 p 的最小集合</strong>。区别在自适应：模型很确定时（一个词 0.95）top-p 自动只留 1 个、不引入噪声；模型犹豫时（很多词差不多）top-p 自动留很多、保多样。top-k 不管分布陡平都用同样个数，不灵活。所以 top-p（核采样）更常用。</p></div>
+    </div>
+    <div class="interview-qa" onclick="this.classList.toggle('open')">
+      <div class="question">做工具调用/抽取时 temperature 设多少？temp=0 能保证可复现吗？</div>
+      <div class="answer"><p>设<strong>低（0~0.3 甚至 0）</strong>——这类任务要稳定、少花活，高温会让它编格式、填错参数。但 <strong>temp=0 不保证逐字可复现</strong>：批处理拼批、GPU 浮点非结合性、MoE 路由受 batch 影响等都会带来微小不确定。它只是"尽量确定"，别在测试里强依赖逐字相等。</p></div>
+    </div>
+    <div class="interview-qa" onclick="this.classList.toggle('open')">
+      <div class="question">输出老是重复/复读怎么调？</div>
+      <div class="answer"><p>可以小幅加<strong>重复惩罚</strong>（frequency/presence penalty）压低已出现词的概率；也可能是 temperature 太低（接近 greedy 易陷重复循环）适当调高、或用 top-p 增加多样性。但惩罚加太狠会让它<strong>该重复的词也不敢用</strong>（如专有名词），要适度。</p></div>
+    </div>
+  </section>
+
+  <section class="concept">
+    <h2>别说错的话</h2>
+    <table class="comparison">
+      <tr><th>别这么说</th><th>为什么错</th></tr>
+      <tr><td class="bad">temperature=0 输出完全确定可复现</td><td>批处理/浮点非结合性/MoE 路由等仍带来微小不确定，只是"尽量确定"。</td></tr>
+      <tr><td class="bad">temperature 和 top-p 都拉满更有创意</td><td>两者都控随机性，同时调极端易胡言乱语。</td></tr>
+      <tr><td class="bad">温度越高模型越聪明</td><td>温度只调随机性，不改能力；高温更可能跑偏。</td></tr>
+      <tr><td class="bad">top-k 和 top-p 是一回事</td><td>top-k 固定个数、top-p 动态自适应候选集大小。</td></tr>
+    </table>
+  </section>
+
+  <section class="sources">
+    <h2>Sources</h2>
+    <ul>
+      <li data-idx="1"><a href="https://arxiv.org/abs/1904.09751">Holtzman et al., "The Curious Case of Neural Text Degeneration (Nucleus/top-p Sampling)", 2019</a></li>
+      <li data-idx="2"><a href="https://platform.openai.com/docs/api-reference/chat">OpenAI — Chat API 参数参考</a></li>
+    </ul>
+  </section>
+
+  <nav class="page-nav">
+    <a href="../27_prompt_engineering/index.html"><span class="nav-label">&larr; 上一篇</span><span class="nav-title">Prompt 工程</span></a>
+    <a class="next" href="../29_structured_output/index.html"><span class="nav-label">下一篇 &rarr;</span><span class="nav-title">结构化输出</span></a>
+  </nav>
+
+</div>
+</body>
+</html>

@@ -1,0 +1,125 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Attention 变体：MHA / MQA / GQA / MLA</title>
+  <link rel="stylesheet" href="../assets/style.css">
+  <style>
+    .worked{background:#161b22;border-left:3px solid var(--ac,#58a6ff);border-radius:0 8px 8px 0;padding:0.9rem 1.1rem;margin:1rem 0;font-size:0.92rem;}
+    .worked h4{margin:0 0 0.5rem;font-size:0.95rem;color:var(--ac,#58a6ff);}
+  </style>
+</head>
+<body>
+<div class="container">
+
+  <nav class="breadcrumb">
+    <a href="../index.html">Index</a>
+    <span class="sep">/</span>
+    <span>04 Attention 变体</span>
+  </nav>
+
+  <header class="page-header">
+    <span class="tag tag-surface">LLM 基础</span>
+    <h1>Attention 变体：MHA / MQA / GQA / MLA</h1>
+    <p class="subtitle">这四个变体都在回答同一个问题：<strong>怎么少存点 Key/Value，又不太掉质量</strong>。要理解它们，先得搞清楚"为什么 KV Cache 是推理的命门"。这一章把 KV Cache 大小算给你看，再讲每种变体省在哪、各掉多少质量、谁在用。零公式、关键词锚定。</p>
+    <a class="depth-toggle" href="deep.html">更深一层：KV Cache 公式/MLA 数学/Sliding Window &rarr;</a>
+  </header>
+
+  <section class="step">
+    <span class="step-label">动机</span>
+    <h2>先算一笔：KV Cache 到底有多大</h2>
+    <p class="lead">推理生成时，为了不每出一个词就把前面全部重算一遍，模型会把每个词在每层、每个头算出的 <strong>Key 和 Value 缓存下来</strong>（这就是 <a href="../06_kv_cache/index.html" style="color:var(--ac)">KV Cache</a>，下一章细讲）。问题是它会涨得吓人：</p>
+    <div class="worked">
+      <h4>手算一个 70B 级模型的 KV Cache</h4>
+      要缓存的量 ≈ <strong>层数 × 头数 × 每头维度 × 2(K和V) × 序列长度 × batch × 每个数的字节</strong>。<br>
+      取一个 70B 级配置：80 层、64 个 KV 头、每头 128 维、序列 32K、batch 1、FP16(2字节)：<br>
+      80 × 64 × 128 × 2 × 32768 × 2 ≈ <strong>~86 GB</strong>。<br>
+      → 一张 80GB 的 H100 光放这个 KV Cache 就<strong>装不下</strong>，模型权重还没算。这就是为什么"省 KV"成了头等大事。
+    </div>
+    <p><strong>更关键的是带宽，不是容量。</strong>生成阶段（decode）每吐一个词，都要把<strong>整个 KV Cache 从显存读一遍</strong>。decode 是<strong>访存密集（memory-bound）</strong>而非算力密集——瓶颈在"把 KV 搬进计算单元的带宽"，不在算力（这点 <a href="../06_kv_cache/index.html" style="color:var(--ac)">第 6 章</a>和 <a href="../05_flash_attention/index.html" style="color:var(--ac)">第 5 章</a>会反复出现）。KV 越小，每步要搬的数据越少 → 越快。所以省 KV = 既省显存又提速。</p>
+  </section>
+
+  <section class="step">
+    <span class="step-label">四种</span>
+    <h2>从 MHA 到 MLA：怎么省、省多少</h2>
+    <table class="comparison">
+      <tr><th>方案</th><th>怎么省 KV</th><th>KV 相对大小</th><th>质量</th><th>谁在用</th></tr>
+      <tr><td><strong>MHA</strong>（多头，原版）</td><td>每个 query 头各配一份独立 K/V</td><td class="bad">最大（基准）</td><td>最好</td><td>早期模型 / GPT-2</td></tr>
+      <tr><td><strong>MQA</strong>（多查询）</td><td>所有 query 头<strong>共享同一份</strong> K/V</td><td class="highlight">最小（÷头数）</td><td class="bad">可见下降</td><td>早期 PaLM 等</td></tr>
+      <tr><td class="highlight"><strong>GQA</strong>（分组查询）</td><td>每<strong>几个 query 头一组</strong>共享一份 K/V</td><td class="warn">缩到约 1/4~1/8</td><td class="highlight">几乎不掉</td><td>Llama 2/3、多数开源</td></tr>
+      <tr><td class="highlight"><strong>MLA</strong>（多头潜注意力）</td><td>把 K/V <strong>压成低维 latent</strong>存，用时解压</td><td class="highlight">约缩到 1/15</td><td class="highlight">持平甚至更好</td><td>DeepSeek 系列</td></tr>
+    </table>
+    <div class="callout"><strong>一句话谱系：</strong>MHA（各存各，质量最好最费）→ MQA（全共享，最省但掉质量）→ GQA（折中，缩 4~8 倍质量几乎不掉，<strong>当前最主流</strong>）→ MLA（不靠共享，靠低秩压缩，缩得更狠且质量不降）。</div>
+  </section>
+
+  <section class="step">
+    <span class="step-label">MQA 与 GQA</span>
+    <h2>为什么 MQA 掉质量、GQA 能补回来</h2>
+    <p class="lead">MHA 里每个 query 头都有<strong>自己专属的</strong> K/V，意味着每个头能从<strong>不同角度</strong>去匹配和提取信息（<a href="../02_self_attention/index.html" style="color:var(--ac)">第 2 章</a>讲的多头分工）。</p>
+    <p><strong>MQA 太激进：</strong>让<strong>所有</strong> query 头共用<strong>同一份</strong> K/V，等于强迫所有头从同一个角度看 Key、提同一份 Value。KV 省到极致（除以头数），但多头分工被压扁了，<strong>质量可见下降</strong>，训练也更容易不稳。</p>
+    <p><strong>GQA 是折中：</strong>不全共享、也不全独立，而是<strong>分组</strong>——比如 64 个 query 头分成 8 组，每组 8 个头共享一份 K/V。这样既保留了"组与组之间的多样性"（8 份不同的 K/V），又把 KV 缩了 8 倍。实测<strong>质量几乎不掉</strong>，所以成了 Llama 2/3 等的默认选择。</p>
+    <div class="callout"><strong>分组数是个旋钮：</strong>组数 = 头数 → 退化成 MHA（不省）；组数 = 1 → 退化成 MQA（最省最掉质量）。GQA 在中间选一个甜点（常见 8 组），拿"缩 8 倍"换"几乎不掉质量"。</div>
+  </section>
+
+  <section class="step">
+    <span class="step-label">MLA</span>
+    <h2>MLA：不靠共享，靠"压缩-解压"</h2>
+    <p class="lead">DeepSeek 的 MLA 走了完全不同的路：不去共享 K/V，而是把每个词的 K/V <strong>投影压缩成一个低维的 latent（潜向量）</strong>来缓存，需要算注意力时再<strong>解压</strong>回完整的 K/V。</p>
+    <ul>
+      <li><strong>省在哪：</strong>缓存的是那个<strong>小小的 latent</strong>，不是完整 K/V，所以能缩到约 1/15——比 GQA 还狠。</li>
+      <li><strong>为什么质量不降：</strong>因为信息是被<strong>低秩压缩</strong>而非"扔掉/共享"，解压后每个头依然能拿到接近原始的、各自的 K/V，多头分工保住了。实测质量持平甚至更好。</li>
+      <li><strong>一个工程麻烦：</strong>MLA 和 <a href="../03_positional_encoding/index.html" style="color:var(--ac)">RoPE</a> 不直接兼容（RoPE 要旋转完整的 K，而 MLA 存的是压缩 latent）。DeepSeek 的解法是把 K 拆成"压缩部分 + 一小段专门承载 RoPE 的部分"——这是个会被深挖的细节。</li>
+    </ul>
+    <div class="callout">GQA 和 MLA 殊途同归，都为同一目标：<strong>少占显存、降内存带宽 → 推理更便宜、更快、能开更长上下文</strong>。区别在手段：<strong>GQA = 共享</strong>（没改算法，K/V 广播给组内头），<strong>MLA = 压缩</strong>（改了存的方式，存 latent 用时解压）。</div>
+  </section>
+
+  <section class="concept">
+    <h2>面试会这么问</h2>
+    <div class="interview-qa" onclick="this.classList.toggle('open')">
+      <div class="question">MHA / MQA / GQA / MLA 的区别？为什么现代模型都在动 KV Cache？</div>
+      <div class="answer"><p>都在解决"少存 K/V 又不掉质量"：MHA 各头各存（最费、质量最好）、MQA 全共享（最省但可见掉质量）、GQA 分组共享（缩 4~8 倍、质量几乎不掉、最主流）、MLA 低秩压缩（缩约 15 倍、质量持平）。动它的原因：decode 阶段<strong>访存密集</strong>，KV Cache 既吃显存（一个 70B 模型 32K 上下文能到几十 GB）又是每步都要读的带宽大头——<strong>省 KV = 省显存 + 提速 + 更长上下文</strong>。</p></div>
+    </div>
+    <div class="interview-qa" onclick="this.classList.toggle('open')">
+      <div class="question">GQA 减少了计算量吗？它和 MQA 什么关系？</div>
+      <div class="answer"><p><strong>没有减少计算量（FLOP）</strong>，减的是 KV Cache 的<strong>显存占用和内存带宽</strong>——K/V 广播给组内各 query 头，算法没变。GQA 是 MQA 和 MHA 的中间态：分组数=1 就是 MQA（最省最掉质量），分组数=头数就是 MHA（不省）。GQA 取中间（如 8 组），缩 8 倍而质量几乎不掉。把它说成"减少计算量"是常见错误。</p></div>
+    </div>
+    <div class="interview-qa" onclick="this.classList.toggle('open')">
+      <div class="question">MLA 和 GQA 本质区别？MLA 为什么能缩得更狠还不掉质量？</div>
+      <div class="answer"><p><strong>GQA 靠共享</strong>（多个头共用一份 K/V，本质是"少存几份"）；<strong>MLA 靠压缩</strong>（把 K/V 投影成低维 latent 缓存、用时解压）。MLA 缩更狠（~1/15）且质量不降，是因为信息被<strong>低秩压缩</strong>而非丢弃/共享，解压后各头仍能拿到接近原始的独立 K/V，多头分工保住了。工程上 MLA 要额外处理和 RoPE 的兼容（拆出一小段专门承载位置）。</p></div>
+    </div>
+    <div class="interview-qa" onclick="this.classList.toggle('open')">
+      <div class="question">为什么 decode 阶段是访存密集而不是算力密集？</div>
+      <div class="answer"><p>因为每生成一个词，要把<strong>整个 KV Cache 从显存读进计算单元</strong>，而真正的计算量（这一个词的 attention）很小。瓶颈在"搬数据的带宽"而非"算的速度"，所以叫 memory-bound。这就是为什么省 KV（MQA/GQA/MLA）能直接提速——要搬的数据少了。也是 <a href="../05_flash_attention/index.html" style="color:var(--ac)">FlashAttention</a> 优化 IO 而非 FLOP 的同一逻辑。</p></div>
+    </div>
+  </section>
+
+  <section class="concept">
+    <h2>别说错的话</h2>
+    <table class="comparison">
+      <tr><th>别这么说</th><th>为什么错</th></tr>
+      <tr><td class="bad">GQA/MQA 降低了 attention 计算量</td><td>降的是 KV Cache 显存/带宽，FLOP 基本不变。</td></tr>
+      <tr><td class="bad">MLA 就是 GQA 的共享头</td><td>MLA 是低秩压缩（存 latent 用时解压），GQA 是共享，机制不同。</td></tr>
+      <tr><td class="bad">省 KV 一定明显掉质量</td><td>GQA/MLA 实测质量几乎不掉；只有 MQA 全共享才有可见下降。</td></tr>
+      <tr><td class="bad">KV Cache 大主要是占显存的问题</td><td>更要命的是<strong>带宽</strong>——decode 每步都要读一遍整个 KV。</td></tr>
+      <tr><td class="bad">MLA 可以直接套用 RoPE</td><td>两者不直接兼容，要拆出一段专门承载位置信息。</td></tr>
+    </table>
+  </section>
+
+  <section class="sources">
+    <h2>Sources</h2>
+    <ul>
+      <li data-idx="1"><a href="https://arxiv.org/abs/2305.13245">Ainslie et al., "GQA: Training Generalized Multi-Query Transformer", 2023</a></li>
+      <li data-idx="2"><a href="https://arxiv.org/abs/1911.02150">Shazeer, "Fast Transformer Decoding (MQA)", 2019</a></li>
+      <li data-idx="3"><a href="https://arxiv.org/abs/2412.19437">DeepSeek-V3 Technical Report（MLA）, 2024</a></li>
+    </ul>
+  </section>
+
+  <nav class="page-nav">
+    <a href="../03_positional_encoding/index.html"><span class="nav-label">&larr; 上一章</span><span class="nav-title">位置编码</span></a>
+    <a class="next" href="../05_flash_attention/index.html"><span class="nav-label">下一章 &rarr;</span><span class="nav-title">FlashAttention</span></a>
+  </nav>
+
+</div>
+</body>
+</html>

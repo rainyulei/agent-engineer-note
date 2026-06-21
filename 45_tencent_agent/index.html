@@ -1,0 +1,181 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>腾讯 Agent 二面（较难，带答案）</title>
+  <link rel="stylesheet" href="../assets/style.css">
+  <style>
+    .worked{background:#161b22;border-left:3px solid var(--ac,#58a6ff);border-radius:0 8px 8px 0;padding:0.9rem 1.1rem;margin:1rem 0;font-size:0.92rem;}
+    .worked h4{margin:0 0 0.5rem;font-size:0.95rem;color:var(--ac,#58a6ff);}
+    .q{font-weight:700;color:var(--ac,#58a6ff);margin-top:1.3rem;}
+  </style>
+</head>
+<body>
+<div class="container">
+
+  <nav class="breadcrumb">
+    <a href="../index.html">Index</a>
+    <span class="sep">/</span>
+    <span>45 腾讯 Agent 二面</span>
+  </nav>
+
+  <header class="page-header">
+    <span class="tag tag-surface">面试真题</span>
+    <h1>腾讯 Agent 二面（较难，带答案）</h1>
+    <p class="subtitle">真实腾讯大模型应用/Agent 岗二面（候选人自评"被拷打"）。这套<strong>偏 agent 系统设计的深水区</strong>：路径震荡、Summary 节点、动态容错、可靠性与并发、MCP/Skill/CLI/Harness 概念关系、用 agent 设计 AI 面试程序、以及"Skill 怎么省 token"。比一面的概念题难得多——考的是<strong>你真把 agent 跑到生产、踩过坑没有</strong>。零公式、关键词锚定。</p>
+    <a class="depth-toggle" href="deep.html">Deep：路径震荡检测 / 状态机容错 / 并发调度数学 / AI 面试官设计 &rarr;</a>
+    <div class="callout callout-warn"><strong>来源：</strong>整理自流传的面经帖，答案是复盘优化版（非现场回答）。当练习材料看。</div>
+  </header>
+
+  <section class="step">
+    <span class="step-label">开场</span>
+    <h2>1-2：自我介绍 / 讲两个项目</h2>
+    <p>常规开场。重点把<strong>你做过的 agent 项目讲出深度</strong>：链路、关键设计决策、踩过的坑、量化结果。后面的追问全围着你说的项目展开（下面 3-6 就是对两个项目的深挖），所以<strong>别只讲功能，要讲"为什么这么设计、遇到什么问题怎么解的"</strong>。</p>
+  </section>
+
+  <section class="step">
+    <span class="step-label">项目一深挖（3-4）</span>
+    <h2>元素定位 Agent / 动态容错</h2>
+    <div class="worked">
+      <h4>3. 元素定位 Agent 是什么、做什么用</h4>
+      <strong>元素定位</strong>＝在页面上找到要操作的那个 UI 组件（登录按钮/输入框/购物车图标）。传统自动化测试用<strong>固定选择器</strong>（xpath/css），前端一改就全挂。元素定位 Agent 让它<strong>智能化</strong>：<strong>理解意图 → 观察当前页面 → 推理 → 动态输出定位方式</strong>。<br>
+      做法：把页面 DOM <strong>简化、提取所有可交互元素</strong>（按钮/输入框 + 它们的文本/role/属性）一起给 LLM，告诉它"用户想点登录按钮"，LLM 分析哪个元素最符合、返回一个<strong>定位策略</strong>（"用文本'登录'找"或"用 role=button 找"），执行层再据此操作。<br>
+      价值：① 前端小改不致大规模脚本维护（更鲁棒）；② <strong>自然语言驱动测试</strong>，非技术人员也能写用例。这其实是 <a href="../39_computer_use/index.html" style="color:var(--ac)">Computer Use / 浏览器 agent</a> 里"accessibility tree 路线"的落地。
+    </div>
+    <div class="worked">
+      <h4>4. 动态容错机制</h4>
+      让 agent 在真实不确定环境里保持鲁棒，三环节：<br>
+      ① <strong>实时感知与检测</strong>：通过多维监控（任务执行状态、外部反馈）发现异常——<strong>不依赖预设阈值，而是结合当前上下文判断是否偏离预期</strong>。<br>
+      ② <strong>动态决策与调整</strong>：按故障类型和剩余能力<strong>自主选策略</strong>——切换备用模块 / 在线重新规划 / 安全降级保留核心功能。<br>
+      ③ <strong>学习与演进</strong>：把这次经验<strong>更新进知识库</strong>，提升未来对类似问题的预判（呼应 <a href="../33_memory/index.html" style="color:var(--ac)">记忆/反思</a>）。
+    </div>
+  </section>
+
+  <section class="step">
+    <span class="step-label">项目二深挖（5-6）</span>
+    <h2>Summary 节点 / 可靠性与并发优化</h2>
+    <div class="worked">
+      <h4>5. Summary 节点在 agent 链路里的作用</h4>
+      三个作用：① <strong>认知降维</strong>——把多个子任务返回的、可能冗余甚至矛盾的原始数据，提炼成<strong>结构化的核心论据</strong>，避免后续节点"上下文爆炸"；② <strong>多源异构数据对齐</strong>——不管上游是代码解释器、搜索引擎还是数据库，Summary 都封装成下游决策节点能直接理解的统一语言；③ <strong>工作记忆</strong>——长链路里把已完成的步骤"封存"成一段精炼事实陈述，<strong>释放短期记忆负载</strong>去处理下一阶段。本质就是 <a href="../37_multi_agent/index.html" style="color:var(--ac)">multi-agent 的压缩交接</a> + <a href="../33_memory/index.html" style="color:var(--ac)">摘要压缩</a>。
+    </div>
+    <div class="worked">
+      <h4>6. Agent 系统的可靠性与并发深度优化</h4>
+      <strong>① 可靠性</strong>：核心是<strong>打破 ReAct 循环里"推理+工具+结果处理全耦合、一环失败整个任务挂"</strong>的同步依赖。把执行过程做成<strong>可持久化状态机</strong>——意图解析/工具选择/工具执行/结果融合每步独立、中间结果落盘，某步超时/异常就<strong>基于最后有效状态重试/回退/降级</strong>，不从头来（呼应 <a href="../26_distributed_agents/index.html" style="color:var(--ac)">断点续跑+幂等</a>）。<br>
+      <strong>② 并发</strong>：agent 是 <strong>IO 密集</strong>（瓶颈在网络和外部服务），用<strong>异步非阻塞</strong>让单线程调度大量 agent 实例、等 LLM/工具时让出执行权（见 <a href="../42_okx_web3_agent/index.html" style="color:var(--ac)">asyncio</a>）。但单纯提并发会<strong>打垮下游</strong>（LLM API/DB 有 QPS 限制），所以要<strong>动态限流 + 背压</strong>：按下游响应延迟、错误率、排队长度实时调对该服务的并发。<br>
+      <strong>③ 可靠性 × 并发的交集</strong>：靠<strong>隔离 + 优先级</strong>——把 agent 系统划成多个独立执行池，关键路径 agent 用独立资源配额 + 更保守的重试，共享资源（LLM 推理槽位）做公平调度 + 优先级抢占，保证高可靠任务不被低优先级阻塞。
+    </div>
+  </section>
+
+  <section class="step">
+    <span class="step-label">工程 + 概念（7-8）</span>
+    <h2>AI coding / MCP·Skill·CLI·Harness 关系</h2>
+    <p class="q">7. 两个项目用了多少 AI coding，怎么问 AI，直接提问还是先写需求文档？</p>
+    <p>诚实说比例（如 AI 写大头样板/测试、人主导架构审查）。<strong>"先写需求文档再问"通常是更好的答案</strong>——相当于给 AI 一份 spec（接 <a href="../27_prompt_engineering/index.html" style="color:var(--ac)">context engineering</a>："把感觉变成合同"），比零散直接提问产出更稳、更可控。质量靠人 review + 测试 + CI 兜底。</p>
+    <div class="worked">
+      <h4>8. 怎么理解 MCP / Prompt / CLI / Skill / Harness 及它们的关系</h4>
+      <strong>MCP</strong>（Model Context Protocol）：协议标准，定义 agent/LLM 怎么和外部工具、数据源交互，统一调用格式/鉴权/生命周期——把各种工具抽象成标准接口（见 <a href="../14_mcp/index.html" style="color:var(--ac)">第14章</a>）。<br>
+      <strong>Prompt</strong>：直接输入给 LLM 的文本指令。<br>
+      <strong>CLI</strong>：命令行接口——在 agent 里可以是"agent 去调的命令行工具"（一种特殊 Tool），也可以是"agent 系统的交互入口"。<br>
+      <strong>Skill</strong>：更高层的封装，一个 Skill 往往是<strong>多步骤 + 多工具调用 + prompt 模板 + 业务逻辑</strong>的组合（如"写一封会议纪要邮件并发送"= 调 LLM 生成 → 调邮件工具 → 调日历更新），是面向任务、可复用的能力单元（见 <a href="../15_skill/index.html" style="color:var(--ac)">第15章</a>）。Skill 本质 = <strong>"Prompt + 工具调用编排 + 控制逻辑"</strong>。<br>
+      <strong>Harness</strong>：agent 的框架/运行环境——在可控环境里跑 agent、评估表现、调试行为；可<strong>批量运行收集轨迹 + 自动打分 + LLM-as-Judge + 回归/A-B</strong>，迭代时快速判断有没有退化（呼应 <a href="../24_evaluation/index.html" style="color:var(--ac)">Eval</a>/<a href="../35_observability/index.html" style="color:var(--ac)">可观测</a>）。<br>
+      <strong>关系一句话：Harness 评测 Agent，Agent 调 Skill，Skill 通过 MCP 调 CLI 等底层工具，Prompt 贯穿全程。</strong>
+    </div>
+  </section>
+
+  <section class="step">
+    <span class="step-label">大设计题</span>
+    <h2>用 agent 实现一个 AI 面试程序，怎么设计？</h2>
+    <div class="worked">
+      <h4>多 agent + 状态机 + 约束</h4>
+      把面试流程拆成<strong>四个专职 Agent</strong>：<strong>面试官 Agent</strong>（提问、控节奏）、<strong>理解与评分 Agent</strong>（分析回答）、<strong>追问决策 Agent</strong>（决定是否深入追问）、<strong>总结 Agent</strong>（生成最终报告）。它们通过<strong>共享状态</strong>协作。本质是<strong>多轮对话 + 动态决策 + 最终评估</strong>系统，外加公司内部面试知识库当题源。关键技术点：<br>
+      ① <strong>状态管理</strong>：共享状态对象/消息总线记录对话历史、当前题号、每轮评分。<br>
+      ② <strong>超时与异常</strong>：候选人长时间不说话/答非所问 → 超时机制让追问 agent 给提示或换题；明显无效回答<strong>限制追问次数，避免死循环</strong>。<br>
+      ③ <strong>题库与评分标准</strong>：预设每题考察点（逻辑/技术深度/沟通）和参考答案要点，评分 agent <strong>据此做结构化判断，而不是让 LLM 完全自由发挥</strong>。<br>
+      ④ <strong>追问边界控制</strong>：设最大追问深度和方向约束（只针对当前问题某方面追问，别跳到无关领域）。<br>
+      → 主线：<strong>每个 agent 专注一件事，用协调机制串成完整面试流程，用预设考察点/评分标准/超时/追问上限约束 LLM 的自由度和鲁棒性。</strong>这就是 <a href="../37_multi_agent/index.html" style="color:var(--ac)">multi-agent 编排</a>的实战。
+    </div>
+    <p class="q">9-10：你设计的产品有什么缺点 / 需要重点保证哪些核心指标？</p>
+    <p>缺点要<strong>真诚自我批判</strong>（如多 agent 成本高、评分一致性难保证、知识库覆盖有限）；核心指标参考 <a href="../24_evaluation/index.html" style="color:var(--ac)">eval</a>：评分准确率/一致性、追问相关性、流程鲁棒性（不死循环/不卡死）、成本与延迟。</p>
+  </section>
+
+  <section class="step">
+    <span class="step-label">压轴（11）</span>
+    <h2>怎么避免每步重新规划导致的"路径震荡"？</h2>
+    <p class="lead"><strong>路径震荡的本质</strong>：agent 每一步都基于当前局部上下文重新做<strong>全局规划</strong>，导致上一轮的决定被下一轮推翻、来回摇摆，既耗 token 又难收敛。这是 agent 二面的高频深水题，从四个层面解决：</p>
+    <table class="comparison">
+      <tr><th>层面</th><th>做法</th></tr>
+      <tr><td><strong>分层规划</strong></td><td>拆成<strong>顶层计划 + 底层执行</strong>：顶层计划任务开始时生成、粗粒度、<strong>没遇重大障碍前保持冻结</strong>；底层只负责当前步的工具调用和参数调整、<strong>不推翻顶层</strong>。只有某步持续失败/与顶层假设严重冲突才触发有条件重规划。</td></tr>
+      <tr><td><strong>决策记忆与约束</strong></td><td>路径震荡常因 agent <strong>忘了之前为什么做某个决定</strong>。在状态中<strong>显式记录上次决策的理由 + 已尝试并失败的路径</strong>，作为<strong>硬约束</strong>输入下一次规划，防止反复横跳。</td></tr>
+      <tr><td><strong>惯性机制与阈值</strong></td><td>引入<strong>置信度变化阈值</strong>：只有新信息对当前计划的置信度影响超过阈值才允许重规划；同时设<strong>步数窗口</strong>，生成计划后 K 步内禁止重规划（很多看似矛盾的信息执行几步后会自动消解）。</td></tr>
+      <tr><td><strong>状态机化</strong></td><td>把执行建模为<strong>有限状态机</strong>，规划/执行/评估/重规划是明确分离的状态，只有在评估状态判定"当前计划不可继续"时才转回规划状态。</td></tr>
+    </table>
+  </section>
+
+  <section class="step">
+    <span class="step-label">附：Skill 省 token</span>
+    <h2>另一道腾讯题：写 Skill 怎么控制 token 消耗？</h2>
+    <p class="lead">候选人答"渐进式加载、按需加载"——对，但不够系统。Skill 的 token 管理是一整套<strong>分层设计</strong>（这也是 <a href="../15_skill/index.html" style="color:var(--ac)">第15章 Skill</a>的深化）：</p>
+    <ol>
+      <li><strong>三层加载结构</strong>：<strong>元数据</strong>（名称+描述，约 100 词）一直在上下文；<strong>SKILL.md 正文</strong>被触发时才加载；<strong>捆绑资源</strong>（参考文件/脚本）用到才读。搞清"谁常驻/谁触发加载/谁按需读"，token 自然可控。</li>
+      <li><strong>控制 SKILL.md 正文长度</strong>，目标 500 行内，超出的拆到 references 文件夹，正文只写"什么时候去读哪个文件"。</li>
+      <li><strong>按场景拆参考文件</strong>：多域技能按变体拆独立文件（aws.md/gcp.md），正文写判断逻辑、只读相关那份。</li>
+      <li><strong>用脚本替代大段说明</strong>：格式转换/文件处理这类确定性操作直接给可执行脚本，一句"执行这个脚本"比写长篇指令省 token。</li>
+      <li><strong>精简 description</strong>：它始终在上下文，只写"什么时候触发 + 做什么"，别写实现细节，举两三个触发词就够。</li>
+    </ol>
+    <p class="note">一句话：<strong>不需要时不加载，加载时只加载够用的</strong>——这正是 Skill「渐进式披露」的精髓。</p>
+  </section>
+
+  <section class="concept">
+    <h2>面试会这么问（这套最该背熟的）</h2>
+    <div class="interview-qa" onclick="this.classList.toggle('open')">
+      <div class="question">怎么避免 agent 每步重新规划导致路径震荡？</div>
+      <div class="answer"><p>本质是每步基于局部上下文重做全局规划、来回推翻。四层解：① <strong>分层规划</strong>（顶层计划冻结、底层只调当前步、不推翻顶层，持续失败才有条件重规划）；② <strong>决策记忆与约束</strong>（显式记上次决策理由+已失败路径，当硬约束输入下次规划）；③ <strong>惯性+阈值</strong>（置信度变化超阈值才重规划、K 步内禁止重规划）；④ <strong>状态机化</strong>（规划/执行/评估/重规划分离，只在评估判定不可继续时转回规划）。</p></div>
+    </div>
+    <div class="interview-qa" onclick="this.classList.toggle('open')">
+      <div class="question">MCP、Skill、CLI、Prompt、Harness 是什么关系？</div>
+      <div class="answer"><p><strong>Harness 评测 Agent，Agent 调 Skill，Skill 通过 MCP 调 CLI 等底层工具，Prompt 贯穿全程。</strong>MCP 是工具交互的协议标准；Skill 是"Prompt+工具编排+控制逻辑"的可复用任务单元；CLI 是 agent 可调的命令行工具或系统入口；Prompt 是给 LLM 的文本指令；Harness 是跑/评估/调试 agent 的框架环境（批量跑+轨迹+自动打分+LLM-as-Judge+回归）。</p></div>
+    </div>
+    <div class="interview-qa" onclick="this.classList.toggle('open')">
+      <div class="question">用 agent 设计一个 AI 面试程序，你会怎么做？</div>
+      <div class="answer"><p>拆<strong>四个专职 Agent</strong>：面试官（提问节奏）、理解评分、追问决策、总结报告，通过<strong>共享状态</strong>协作。关键：① 状态管理（共享对象记历史/题号/评分）；② 超时与异常（超时换题、无效回答限追问次数防死循环）；③ <strong>题库+评分标准约束 LLM</strong>（预设考察点和参考答案要点，结构化判断而非自由发挥）；④ 追问边界（最大深度+方向约束）。本质=多轮对话+动态决策+最终评估，是 multi-agent 编排实战。</p></div>
+    </div>
+    <div class="interview-qa" onclick="this.classList.toggle('open')">
+      <div class="question">Agent 系统的可靠性和并发怎么深度优化？</div>
+      <div class="answer"><p><strong>可靠性</strong>：打破 ReAct 循环的同步耦合，做成<strong>可持久化状态机</strong>，每步落盘、失败基于最后有效状态重试/回退/降级。<strong>并发</strong>：IO 密集用<strong>异步非阻塞</strong>单线程调度大量实例，但要<strong>动态限流+背压</strong>（按下游延迟/错误率/排队长度调并发）防打垮 LLM/DB。<strong>交集</strong>：隔离+优先级——关键路径 agent 独立资源配额+保守重试，共享资源公平调度+优先级抢占。</p></div>
+    </div>
+    <div class="interview-qa" onclick="this.classList.toggle('open')">
+      <div class="question">写 Skill 怎么控制 token 消耗？</div>
+      <div class="answer"><p>一整套分层：① <strong>三层加载</strong>（元数据常驻~100词 / SKILL.md 触发才加载 / 资源按需读）；② 正文<strong>500 行内</strong>，超出拆 references；③ 按场景拆参考文件、只读相关那份；④ <strong>脚本替代大段说明</strong>；⑤ 精简 description（只写触发时机+做什么）。一句话：不需要时不加载，加载时只加载够用的。</p></div>
+    </div>
+  </section>
+
+  <section class="concept">
+    <h2>别说错的话</h2>
+    <table class="comparison">
+      <tr><th>别这么说</th><th>为什么错</th></tr>
+      <tr><td class="bad">路径震荡多重规划几次就好了</td><td>恰恰相反——要冻结顶层计划、加惯性阈值/步数窗口、记决策约束，减少重规划。</td></tr>
+      <tr><td class="bad">Skill 省 token 就是少写点内容</td><td>是一整套分层加载设计，不是单纯压正文。</td></tr>
+      <tr><td class="bad">提并发就能扛量</td><td>会打垮下游 LLM/DB；要动态限流+背压。</td></tr>
+      <tr><td class="bad">评分 Agent 让 LLM 自由打分</td><td>要预设考察点+参考答案做结构化判断，约束自由度才一致。</td></tr>
+      <tr><td class="bad">元素定位用固定 xpath/css 选择器就行</td><td>前端一改就挂；用 LLM 理解意图+动态定位策略更鲁棒。</td></tr>
+    </table>
+  </section>
+
+  <section class="sources">
+    <h2>Sources</h2>
+    <ul>
+      <li data-idx="1"><a href="../37_multi_agent/index.html">本站 — Multi-Agent 编排（专职 agent/压缩交接）</a></li>
+      <li data-idx="2"><a href="../15_skill/index.html">本站 — Skill（渐进式披露）</a></li>
+      <li data-idx="3"><a href="../26_distributed_agents/index.html">本站 — 分布式 Agent（状态机/限流/幂等）</a></li>
+    </ul>
+  </section>
+
+  <nav class="page-nav">
+    <a href="../44_openai_sg_agent/index.html"><span class="nav-label">&larr; 上一篇</span><span class="nav-title">新加坡 OpenAI 面经</span></a>
+    <a class="next" href="../46_agent_wallet/index.html"><span class="nav-label">下一篇 &rarr;</span><span class="nav-title">Agent 钱包行业格局</span></a>
+  </nav>
+
+</div>
+</body>
+</html>

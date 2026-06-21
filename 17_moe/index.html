@@ -1,0 +1,146 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>MoE 混合专家</title>
+  <link rel="stylesheet" href="../assets/style.css">
+  <style>
+    .worked{background:#161b22;border-left:3px solid var(--ac,#58a6ff);border-radius:0 8px 8px 0;padding:0.9rem 1.1rem;margin:1rem 0;font-size:0.92rem;}
+    .worked h4{margin:0 0 0.5rem;font-size:0.95rem;color:var(--ac,#58a6ff);}
+  </style>
+</head>
+<body>
+<div class="container">
+
+  <nav class="breadcrumb">
+    <a href="../index.html">Index</a>
+    <span class="sep">/</span>
+    <span>17 MoE</span>
+  </nav>
+
+  <header class="page-header">
+    <span class="tag tag-surface">前沿技术</span>
+    <h1>MoE 混合专家：又大又省的秘密</h1>
+    <p class="subtitle">Mixture of Experts。一句话：<strong>模型很大（装得下海量知识），但每个 token 只激活其中一小部分（算力省）</strong>。这一章讲清路由器怎么挑专家、负载均衡为什么是头号难题、专家并行的通信代价、以及"省的是算力不是显存"这个最常答错的点。零公式、关键词锚定，agent 开发者视角。</p>
+    <a class="depth-toggle" href="deep.html">更深一层：Gating 数学/通信开销/DeepSeek V3 配方 &rarr;</a>
+  </header>
+
+  <section class="step">
+    <span class="step-label">是什么</span>
+    <h2>把一个大 FFN 拆成很多"专家"，每次只用几个</h2>
+    <p class="lead">普通 Transformer 每层有一个 <a href="../01_transformer_overview/index.html" style="color:var(--ac)">FFN（记忆库）</a>，每个 token 都过它全部。MoE 把这个 FFN 换成<strong>很多个小专家 + 一个路由器</strong>：路由器给每个 token 挑<strong>最相关的少数几个专家（top-K）</strong>过，其余专家这次不参与。这叫<strong>稀疏激活</strong>。注意——MoE 替换的是 <strong>FFN 层</strong>，<a href="../02_self_attention/index.html" style="color:var(--ac)">attention</a> 部分一般不动。</p>
+    <div class="fig fig-wide">
+      <svg viewBox="0 0 720 220" xmlns="http://www.w3.org/2000/svg" font-family="Inter, sans-serif">
+        <defs><marker id="ag" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 0 L10 5 L0 10z" fill="#3fb950"/></marker><marker id="am" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 0 L10 5 L0 10z" fill="#484f58"/></marker></defs>
+        <rect x="30" y="92" width="100" height="40" rx="6" fill="#3fb95015" stroke="#3fb950"/><text x="80" y="116" text-anchor="middle" fill="#3fb950" font-size="11">一个 token</text>
+        <line x1="132" y1="112" x2="190" y2="112" stroke="#30363d" stroke-width="1.5" marker-end="url(#am)"/>
+        <rect x="192" y="88" width="110" height="48" rx="6" fill="#58a6ff15" stroke="#58a6ff"/><text x="247" y="108" text-anchor="middle" fill="#58a6ff" font-size="11" font-weight="700">路由器 Router</text><text x="247" y="124" text-anchor="middle" fill="#8b949e" font-size="9">打分→挑 top-K</text>
+        <rect x="370" y="20" width="120" height="30" rx="5" fill="#3fb95020" stroke="#3fb950"/><text x="430" y="40" text-anchor="middle" fill="#3fb950" font-size="10">专家 1 ✓ 0.6</text>
+        <rect x="370" y="58" width="120" height="30" rx="5" fill="#161b22" stroke="#30363d"/><text x="430" y="78" text-anchor="middle" fill="#484f58" font-size="10">专家 2  0.1</text>
+        <rect x="370" y="96" width="120" height="30" rx="5" fill="#3fb95020" stroke="#3fb950"/><text x="430" y="116" text-anchor="middle" fill="#3fb950" font-size="10">专家 3 ✓ 0.3</text>
+        <rect x="370" y="134" width="120" height="30" rx="5" fill="#161b22" stroke="#30363d"/><text x="430" y="154" text-anchor="middle" fill="#484f58" font-size="10">专家 4  0.05</text>
+        <rect x="370" y="172" width="120" height="30" rx="5" fill="#161b22" stroke="#30363d"/><text x="430" y="192" text-anchor="middle" fill="#484f58" font-size="10">… 专家 N</text>
+        <line x1="302" y1="105" x2="368" y2="38" stroke="#3fb950" stroke-width="1.5" marker-end="url(#ag)"/>
+        <line x1="302" y1="115" x2="368" y2="111" stroke="#3fb950" stroke-width="1.5" marker-end="url(#ag)"/>
+        <line x1="302" y1="120" x2="368" y2="73" stroke="#484f58" stroke-width="1" stroke-dasharray="3,3" opacity="0.5"/>
+        <text x="560" y="106" fill="#484f58" font-size="10">选中的专家输出</text><text x="560" y="122" fill="#484f58" font-size="10">按路由权重加权</text>
+      </svg>
+      <div class="fig-caption">路由器给每个专家打分（gating），取分最高的 top-K（图中 K=2），它们的输出按路由权重加权求和；其余专家这次不激活。</div>
+    </div>
+  </section>
+
+  <section class="step">
+    <span class="step-label">路由器</span>
+    <h2>路由器怎么挑专家（gating）</h2>
+    <p class="lead">路由器是个很小的网络：拿到 token 向量，给<strong>每个专家打一个分</strong>（过 softmax 得到"这个 token 该去哪个专家"的概率），取分最高的 <strong>top-K</strong> 个激活，最终输出是这 K 个专家输出按路由分<strong>加权求和</strong>。常见 K=2（早期）到 K=8。</p>
+    <p>两个现代改进（DeepSeek 等用）值得知道：</p>
+    <ul>
+      <li><strong>细粒度专家（fine-grained）：</strong>把专家切得更小更多（如 256 个小专家、激活 8 个），组合更灵活、分工更细。</li>
+      <li><strong>共享专家（shared experts）：</strong>留 1~2 个<strong>所有 token 都过</strong>的"通用专家"装公共知识，其余路由专家专攻特定模式——避免每个路由专家都重复学公共知识，省容量。</li>
+    </ul>
+  </section>
+
+  <section class="step">
+    <span class="step-label">为什么省</span>
+    <h2>总参数大、激活参数小：算力和容量解耦</h2>
+    <p class="lead">关键就在<strong>"总参数"和"激活参数"分离</strong>：</p>
+    <div class="worked">
+      <h4>DeepSeek-V3 的账</h4>
+      总参数 <strong>671B</strong>（装得下海量知识），但每个 token 只激活约 <strong>37B</strong>（≈5.5%）。<br>
+      → 推理/训练的<strong>计算量</strong>只相当于一个 37B 稠密模型，<strong>但能力接近一个几百 B 的大模型</strong>。gpt-oss-120b 则是 128 专家、每 token 激活 4 个。<br>
+      额外好处：<strong>同样的训练算力下，MoE 能塞进更多参数</strong>，所以常常训得比同算力的稠密模型更强、更快达到目标 loss。
+    </div>
+    <p>这就是为什么 2025 顶尖大模型（DeepSeek V3/R1、Llama 4、Qwen 3、Kimi K2、gpt-oss…）几乎都是 MoE——它打破了"更强就必须每个 token 都更贵算"的死结。</p>
+  </section>
+
+  <section class="step">
+    <span class="step-label">代价</span>
+    <h2>不是白来的：显存、负载均衡、通信</h2>
+    <table class="comparison">
+      <tr><th>挑战</th><th>说明</th></tr>
+      <tr><td><strong>显存大（头号门槛）</strong></td><td>省的是<strong>算力</strong>，不是显存——<strong>所有专家都得 load 进显存</strong>（671B 全在），只是每次少算。部署一个 671B MoE 要的显存和 671B 稠密模型一样多，远超同"激活量"的稠密模型。</td></tr>
+      <tr><td><strong>负载均衡</strong></td><td>路由器可能偏心，总把 token 送给少数专家 → 它们过载、其他闲置没学好（"赢者通吃"）。解法见下。</td></tr>
+      <tr><td><strong>专家并行 + 通信</strong></td><td>专家分散在多张卡上（expert parallelism），一个 token 被路由到别的卡上的专家，要做 <strong>all-to-all 通信</strong>把 token 发过去、结果收回来——通信常是 MoE 训练/推理的瓶颈。</td></tr>
+      <tr><td><strong>token dropping</strong></td><td>每个专家有 <strong>capacity（容量上限）</strong>，某专家这批 token 太多超容量，多出的会被"丢弃"（跳过该层）——影响质量。capacity factor 要调。</td></tr>
+    </table>
+  </section>
+
+  <section class="step">
+    <span class="step-label">负载均衡</span>
+    <h2>负载均衡的两条路</h2>
+    <ul>
+      <li><strong>辅助损失（auxiliary loss）：</strong>训练时加一个<strong>额外的惩罚项</strong>，鼓励 token 均匀分到各专家。简单有效，但这个额外损失会<strong>和主任务目标轻微打架</strong>，可能略损质量。</li>
+      <li><strong>无辅助损失的偏置（DeepSeek-V3 的做法）：</strong>不加损失项，而是给每个专家维护一个<strong>可调偏置</strong>，谁过载就压低它的偏置、谁闲置就抬高——动态把流量匀开，<strong>不干扰主任务梯度</strong>。这是较新的做法。</li>
+    </ul>
+  </section>
+
+  <section class="concept">
+    <h2>面试会这么问</h2>
+    <div class="interview-qa" onclick="this.classList.toggle('open')">
+      <div class="question">MoE 是什么？为什么前沿大模型都在用？</div>
+      <div class="answer"><p>把每层的 FFN 换成<strong>多个专家 + 路由器</strong>，路由器给每个 token 挑 top-K 个专家（稀疏激活），输出按路由分加权。好处是<strong>总参数大（容量高）但激活参数小（算力省）</strong>——能装海量知识却只花一小部分计算，同算力还能塞更多参数训得更强。所以 DeepSeek V3/R1、Llama 4、Qwen 3、Kimi K2 等都用它。</p></div>
+    </div>
+    <div class="interview-qa" onclick="this.classList.toggle('open')">
+      <div class="question">MoE 省显存吗？</div>
+      <div class="answer"><p><strong>不省显存，省算力。</strong>所有专家都要 load 进显存（如 671B 全部），只是每个 token 少算（只过激活的几个专家）。所以 MoE 部署反而<strong>更吃显存</strong>，是它最大的门槛——别把"激活 37B"当成"只需要 37B 的显存"。</p></div>
+    </div>
+    <div class="interview-qa" onclick="this.classList.toggle('open')">
+      <div class="question">MoE 的负载均衡是什么问题？怎么解？</div>
+      <div class="answer"><p>路由器可能总把 token 送给少数专家，造成它们过载、其他专家没活干没学好，还会触发 token dropping（超容量被丢）。两条解法：<strong>辅助损失</strong>（加惩罚项鼓励均匀，但会和主任务轻微打架）、<strong>无损失的动态偏置</strong>（DeepSeek-V3：给每个专家调偏置，过载就压、闲置就抬，不干扰主梯度）。</p></div>
+    </div>
+    <div class="interview-qa" onclick="this.classList.toggle('open')">
+      <div class="question">MoE 训练/推理的工程难点？</div>
+      <div class="answer"><p>专家分散多卡（<strong>专家并行</strong>），token 路由到别卡专家要做 <strong>all-to-all 通信</strong>，通信常是瓶颈；<strong>capacity factor</strong> 要调好，否则 token dropping 损质量；显存需求大（全专家进显存）；路由不稳会波动质量。共享专家 + 细粒度专家 + 好的负载均衡是当前缓解这些的主流配方。</p></div>
+    </div>
+  </section>
+
+  <section class="concept">
+    <h2>别说错的话</h2>
+    <table class="comparison">
+      <tr><th>别这么说</th><th>为什么错</th></tr>
+      <tr><td class="bad">MoE 又小又省显存</td><td>总参数大、所有专家都要进显存；省的是激活算力，不是显存。</td></tr>
+      <tr><td class="bad">激活 37B 就只需要 37B 的显存</td><td>671B 全部专家都得加载，显存按总参数算。</td></tr>
+      <tr><td class="bad">每个专家负责一个明确主题</td><td>分工是路由器学出来的，通常不对应人类可读的清晰主题。</td></tr>
+      <tr><td class="bad">MoE 没有额外通信开销</td><td>专家并行下的 all-to-all 通信常是训练/推理瓶颈。</td></tr>
+      <tr><td class="bad">激活参数 = 总参数</td><td>MoE 的卖点就是两者分离——37B 激活 vs 671B 总。</td></tr>
+    </table>
+  </section>
+
+  <section class="sources">
+    <h2>Sources</h2>
+    <ul>
+      <li data-idx="1"><a href="https://arxiv.org/abs/2412.19437">DeepSeek-V3 Technical Report（细粒度+共享专家、无损失负载均衡）, 2024</a></li>
+      <li data-idx="2"><a href="https://arxiv.org/abs/2101.03961">Fedus et al., "Switch Transformer", 2021</a></li>
+      <li data-idx="3"><a href="https://huggingface.co/blog/moe">Hugging Face — Mixture of Experts Explained</a></li>
+    </ul>
+  </section>
+
+  <nav class="page-nav">
+    <a href="../index.html"><span class="nav-label">&larr; 返回</span><span class="nav-title">目录</span></a>
+    <a class="next" href="../18_quantization/index.html"><span class="nav-label">下一篇 &rarr;</span><span class="nav-title">量化与推理部署</span></a>
+  </nav>
+
+</div>
+</body>
+</html>

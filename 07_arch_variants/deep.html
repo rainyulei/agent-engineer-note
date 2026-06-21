@@ -1,0 +1,198 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>架构变体 · 更深一层</title>
+  <link rel="stylesheet" href="../assets/style.css">
+</head>
+<body>
+<div class="container">
+
+  <nav class="breadcrumb">
+    <a href="../index.html">Index</a>
+    <span class="sep">/</span>
+    <a href="index.html">07 架构变体</a>
+    <span class="sep">/</span>
+    <span>更深一层</span>
+  </nav>
+
+  <header class="page-header">
+    <span class="tag tag-deep">Deep</span>
+    <h1>架构变体：训练目标数学 / Attention Mask / ModernBERT</h1>
+    <p class="subtitle">Surface 讲了三种形态的直觉和选型。这一层推公式、看实现、追问 2024-2025 的新发展。</p>
+  </header>
+
+  <!-- §1 训练目标数学 -->
+  <section class="concept">
+    <h2>§1 训练目标的数学</h2>
+
+    <h3>CLM（Causal Language Modeling）</h3>
+    <div class="math">L_CLM = -1/T · Σ_{t=1}^{T} log p(x_t | x_{&lt;t}; θ)</div>
+    <p>每个位置都提供梯度信号——T 个 token 产生 T 个 loss 项。训练效率 = <strong>100%</strong>。</p>
+
+    <h3>MLM（Masked Language Modeling）</h3>
+    <div class="math">L_MLM = -1/|M| · Σ_{t∈M} log p(x_t | x_{\M}; θ)，其中 |M| ≈ 0.15T</div>
+    <p>只对被遮掩的 15% 位置计算 loss。每个 batch 里 <strong>85% 的 token 不提供梯度信号</strong>——单位算力的学习效率远低于 CLM。</p>
+
+    <h3>Span Corruption（T5）</h3>
+    <div class="math">输入: "The &lt;X&gt; sat on &lt;Y&gt; mat" → 目标: "&lt;X&gt; cat &lt;Y&gt; the &lt;Z&gt;"</div>
+    <p>遮连续 span（平均长度 3），decoder 只生成被遮的部分 + sentinel。训练目标更紧凑——target 序列短，但 encoder 仍处理完整输入。</p>
+
+    <h3>FLOPs 效率对比</h3>
+    <table class="comparison">
+      <tr><th>目标</th><th>每 token 梯度利用率</th><th>相同 FLOP 下有效学习量</th><th>为什么</th></tr>
+      <tr><td><strong>CLM</strong></td><td class="highlight">100%</td><td class="highlight">最高</td><td>每个位置都是一个预测任务</td></tr>
+      <tr><td><strong>MLM</strong></td><td>~15%</td><td>低（浪费 85% 计算）</td><td>未遮位置白算一遍 forward 不出 loss</td></tr>
+      <tr><td><strong>Span corruption</strong></td><td>~15-25%（target 短）</td><td>中</td><td>encoder 全算但只从短 target 学</td></tr>
+    </table>
+    <div class="callout">这就是 decoder-only 在 scaling 时胜出的数学原因：<strong>同样的算力预算，CLM 从每个 token 都学到东西</strong>，而 MLM 在 85% 的位置上做了无用功。Chinchilla 证明 token 数和模型大小同样重要——CLM 等于用同样的数据学得更充分。</div>
+  </section>
+
+  <!-- §2 Attention Mask 实现 -->
+  <section class="concept">
+    <h2>§2 Attention Mask 的精确实现</h2>
+
+    <p>Attention score 在 softmax 之前会加一个 mask 矩阵 M：score = softmax((QK^T)/√d + M)。M 中 0 表示允许、-∞ 表示禁止。</p>
+
+    <div class="code-block"><pre><code># Causal Mask（decoder-only）: 上三角为 -∞
+# 位置 i 只能看 j ≤ i
+causal = torch.triu(torch.full((T, T), -inf), diagonal=1)
+
+# Bidirectional（encoder-only）: 全零，无遮掩
+bidir = torch.zeros(T, T)
+
+# Prefix-LM: prefix 部分双向 + 生成部分因果
+# prefix_len = P, total_len = T
+mask = torch.zeros(T, T)
+mask[P:, P:] = torch.triu(torch.full((T-P, T-P), -inf), diagonal=1)
+# 结果: 前 P 行全零(能看所有)，后面行只看 prefix + 自己左边</code></pre></div>
+
+    <table class="comparison">
+      <tr><th>类型</th><th>mask 形状</th><th>直觉</th></tr>
+      <tr><td><strong>Causal</strong></td><td>上三角 -∞</td><td>每个词只看左边（含自己）</td></tr>
+      <tr><td><strong>Bidirectional</strong></td><td>全零</td><td>每个词看所有位置</td></tr>
+      <tr><td><strong>Prefix-LM</strong></td><td>左上全零 + 右下因果</td><td>prefix 互相看，生成部分只看 prefix + 自己左边</td></tr>
+    </table>
+
+    <div class="callout">Prefix-LM 的动机：让模型对输入（system prompt + user query）做<strong>双向理解</strong>（比纯 causal 对 prefix 理解更充分），对生成部分保持自回归。UL2、PaLM 2 部分训练阶段用了这种混合。实践中纯 causal 仍是主流——工程简单、KV cache 友好。</div>
+  </section>
+
+  <!-- §3 ModernBERT -->
+  <section class="concept">
+    <h2>§3 ModernBERT 与 2024-2025 Encoder 复兴</h2>
+
+    <p>ModernBERT（Warner et al., 2024）用 2024 的工程最佳实践重建 BERT 家族，面向 RAG embedding/reranker 场景：</p>
+
+    <table class="comparison">
+      <tr><th>改进</th><th>原始 BERT</th><th>ModernBERT</th><th>为什么重要</th></tr>
+      <tr><td>位置编码</td><td>Learned absolute（512 上限）</td><td class="highlight">RoPE（支持 8192）</td><td>长 chunk 不截断，RAG chunk 更大</td></tr>
+      <tr><td>Attention</td><td>Full O(n²)，低效</td><td class="highlight">FlashAttention + 交替 local/global</td><td>长序列快 2-3×</td></tr>
+      <tr><td>Padding</td><td>对齐到 max_len 浪费算力</td><td class="highlight">Unpadding（只计算有效 token）</td><td>batch 利用率高</td></tr>
+      <tr><td>训练数据</td><td>BooksCorpus + Wiki（~16GB）</td><td>2T tokens 多领域</td><td>领域覆盖好</td></tr>
+      <tr><td>上下文</td><td>512</td><td class="highlight">8192</td><td>RAG reranker 能看更长文档</td></tr>
+    </table>
+
+    <p><strong>对 RAG 的意义：</strong>embedding 模型能吃更长文本 → chunk 策略更灵活（可以切大块不丢语义）；reranker 可以看到完整段落而非截断片段 → 排序更准确。</p>
+
+    <div class="callout">Encoder-only 没死——它<strong>退到了"把文本压成向量"这件事上</strong>，而这件事恰好是 RAG 系统的基石。ModernBERT 说明只要把 2024 的工程改进（FlashAttention、RoPE、大规模数据）移植过来，encoder 仍有竞争力。</div>
+  </section>
+
+  <!-- §4 Decoder-only 做理解 -->
+  <section class="concept">
+    <h2>§4 Decoder-only 做理解/Embedding</h2>
+
+    <p>既然 decoder-only 规模大、预训练充分，能不能也做 embedding？可以，但需要适配：</p>
+
+    <table class="comparison">
+      <tr><th>方法</th><th>怎么做</th><th>效果</th></tr>
+      <tr><td><strong>Last-token pooling</strong></td><td>取最后一个 token 的隐状态作为句子表示</td><td>因果注意力下最后 token 看过所有前文，信息最全</td></tr>
+      <tr><td><strong>LLM2Vec</strong></td><td>① 开启双向 attention（去掉 causal mask）② 用对比学习微调</td><td>Llama → 强 embedding 模型，MTEB 接近 SOTA</td></tr>
+      <tr><td><strong>GritLM</strong></td><td>统一模型同时做生成 + embedding（根据 prompt 切换）</td><td>一个模型两用，deployment 省资源</td></tr>
+    </table>
+
+    <h3>Encoder vs Decoder-only 做 Embedding</h3>
+    <table class="comparison">
+      <tr><th></th><th>Encoder-only (BERT 系)</th><th>Decoder-only (LLM2Vec 等)</th></tr>
+      <tr><td>天然优势</td><td class="highlight">双向注意力，天然适合压缩理解</td><td>规模大、预训练数据多、世界知识丰富</td></tr>
+      <tr><td>推理效率</td><td class="highlight">小（110M-350M），快</td><td>大（7B+），慢、贵</td></tr>
+      <tr><td>质量上限</td><td>数据/规模受限</td><td class="highlight">最大模型的 embedding 质量略高</td></tr>
+      <tr><td>生产选择</td><td class="highlight">多数 RAG 系统首选（性价比）</td><td>质量极致追求或需要统一 deployment</td></tr>
+    </table>
+
+    <div class="callout">实际选型：<strong>如果你只需要 embedding，用 encoder-only（快、便宜、质量够好）</strong>。只有当你已经部署了大 LLM 且想复用它做 embedding（省一个模型的 deployment）、或需要极致质量时，才考虑 decoder-only embedding。别为了追 MTEB 排行榜几个点而换一个 7B 模型做 embedding——延迟和成本差 10-50×。</div>
+  </section>
+
+  <!-- §5 Enc-Dec 未死场景 -->
+  <section class="concept">
+    <h2>§5 Encoder-Decoder 的未死场景</h2>
+
+    <table class="comparison">
+      <tr><th>场景</th><th>代表</th><th>为什么 Enc-Dec 更合适</th></tr>
+      <tr><td><strong>机器翻译</strong></td><td>NLLB-200</td><td>输入/输出是两种语言，cross-attention 天然对齐源→目标</td></tr>
+      <tr><td><strong>语音识别</strong></td><td>Whisper</td><td>音频 encoder 处理长序列特征，text decoder 生成转录</td></tr>
+      <tr><td><strong>文档理解</strong></td><td>Donut, Pix2Struct</td><td>视觉 encoder 理解布局，decoder 生成结构化输出</td></tr>
+      <tr><td><strong>轻量微调基座</strong></td><td>Flan-T5, UL2</td><td>参数效率高——同规模下固定 I/O 任务 Enc-Dec 常优于 Decoder-only</td></tr>
+    </table>
+
+    <p><strong>核心优势：</strong>cross-attention 作为<strong>信息瓶颈</strong>——强迫 encoder 先把输入压缩理解好，decoder 只从压缩表示中按需查阅。这种显式分工在"输入和输出是不同形态/语言"的任务上比"全拼一条序列"更高效。</p>
+
+    <div class="callout">选型启发：如果你的任务是<strong>固定的"输入→输出"映射</strong>（翻译、ASR、文档抽取），且不需要 ICL/few-shot 通用能力，考虑 Enc-Dec。它按参数算往往更高效，部署也更轻。</div>
+  </section>
+
+  <!-- §6 面试深追问 -->
+  <section class="concept">
+    <h2>面试深追问</h2>
+    <div class="interview-qa" onclick="this.classList.toggle('open')">
+      <div class="question">为什么 CLM 的训练效率比 MLM 高？用 loss 公式解释</div>
+      <div class="answer"><p>CLM loss = -1/T · Σ log p(x_t|x_{&lt;t})——<strong>T 个 token 全部产生梯度</strong>，利用率 100%。MLM loss 只对被 mask 的 ~15% 位置算 loss——同一个 batch，85% 的 token 只做了 forward 不贡献学习信号。相同 FLOP 预算下，CLM 的"有效学习 token 数"是 MLM 的 ~6.7×。这就是 decoder-only 在 Chinchilla 框架下 scaling 更优的数学根源。</p></div>
+    </div>
+    <div class="interview-qa" onclick="this.classList.toggle('open')">
+      <div class="question">Decoder-only 模型能做好 embedding 吗？怎么做？和 BERT 比呢？</div>
+      <div class="answer"><p>能。做法：① <strong>last-token pooling</strong>（因果注意力下最后 token 已聚合全部前文）；② <strong>LLM2Vec</strong>：去掉 causal mask 开启双向 + 对比学习微调；③ <strong>GritLM</strong>：统一做生成和 embedding。质量上大模型 decoder-only embedding 可以略超 encoder-only，但<strong>推理成本高 10-50×</strong>（7B vs 110M）。生产里多数 RAG 系统仍用 encoder-only——性价比最优。只有极致质量需求或想复用已有 LLM 时才上 decoder-only embedding。</p></div>
+    </div>
+    <div class="interview-qa" onclick="this.classList.toggle('open')">
+      <div class="question">ModernBERT 相比原始 BERT 改了哪些？为什么现在还值得用 encoder？</div>
+      <div class="answer"><p>五大改进：① RoPE 替换 learned PE（支持 8192 上下文）；② FlashAttention + 交替 local/global attention（长序列快 2-3×）；③ Unpadding（只算有效 token，batch 效率高）；④ 2T tokens 大规模预训练；⑤ 现代优化器。对 RAG 的意义：更长的 chunk 不截断 → embedding 质量更高；reranker 能看完整段落。值得用是因为 encoder 的<strong>双向理解 + 小模型 + 低延迟</strong>在"文本→向量"这件事上仍是最优性价比。</p></div>
+    </div>
+    <div class="interview-qa" onclick="this.classList.toggle('open')">
+      <div class="question">Prefix-LM 的注意力掩码具体长什么样？和纯 decoder-only 有什么区别？</div>
+      <div class="answer"><p>Prefix-LM 的 mask 是<strong>分块结构</strong>：前 P 个位置（prefix）之间全零（双向可见），后面生成部分是标准因果上三角。和纯 decoder-only 的区别：causal 对 prefix 也是只看左边，Prefix-LM 让 prefix 内部互相看——<strong>对输入理解更充分</strong>。代价是 prefix 部分的 KV cache 不能增量计算（要整体算一次）。实践中纯 causal 工程更简单、KV cache 友好，所以主流仍是纯 decoder-only。</p></div>
+    </div>
+    <div class="interview-qa" onclick="this.classList.toggle('open')">
+      <div class="question">你设计一个 RAG 系统，embedding 选 encoder-only 还是 decoder-only？为什么？</div>
+      <div class="answer"><p>默认选 <strong>encoder-only</strong>（如 ModernBERT / BGE / E5）。理由：① 推理快（110-350M vs 7B+），embedding 百万文档的成本低一个量级；② 双向注意力天然适合文本压缩；③ MTEB 上质量已经足够好。只有两种情况考虑 decoder-only：a) 已经部署大 LLM 且想一个模型同时做生成+embedding（GritLM 思路）省运维；b) 极致质量且成本不敏感。另外 reranker 用 cross-encoder（也是 encoder 家族）做精排，和 bi-encoder 组成两段式。</p></div>
+    </div>
+  </section>
+
+  <!-- §7 别说错的话 -->
+  <section class="concept">
+    <h2>别说错的话（Deep 级）</h2>
+    <table class="comparison">
+      <tr><th>别这么说</th><th>为什么错</th></tr>
+      <tr><td class="bad">MLM 和 CLM 训练效率差不多</td><td>MLM 只对 15% mask 位算 loss，同 FLOP 下 CLM 有效学习量高 ~6.7×。</td></tr>
+      <tr><td class="bad">Decoder-only 做不了 embedding</td><td>LLM2Vec/GritLM 证明能做且质量高——代价是推理贵 10-50×。</td></tr>
+      <tr><td class="bad">BERT 架构已经被淘汰没人用了</td><td>ModernBERT 证明用 2024 工程改进重建后仍是 RAG embedding/reranker 的性价比之选。</td></tr>
+      <tr><td class="bad">Prefix-LM 和 decoder-only 没区别</td><td>Prefix-LM 让 prefix 部分双向可见——对输入理解更充分，但 KV cache 不如纯 causal 友好。</td></tr>
+    </table>
+  </section>
+
+  <!-- Sources -->
+  <section class="sources">
+    <h2>Sources</h2>
+    <ul>
+      <li data-idx="1"><a href="https://arxiv.org/abs/1810.04805">Devlin et al., "BERT: Pre-training of Deep Bidirectional Transformers", 2018</a></li>
+      <li data-idx="2"><a href="https://arxiv.org/abs/1910.10683">Raffel et al., "Exploring the Limits of Transfer Learning with a Unified Text-to-Text Transformer (T5)", 2019</a></li>
+      <li data-idx="3"><a href="https://arxiv.org/abs/2412.13663">Warner et al., "ModernBERT", 2024</a></li>
+      <li data-idx="4"><a href="https://arxiv.org/abs/2404.05961">BehnamGhader et al., "LLM2Vec", 2024</a></li>
+    </ul>
+  </section>
+
+  <nav class="page-nav">
+    <a href="index.html"><span class="nav-label">&larr; Surface</span><span class="nav-title">架构变体</span></a>
+    <a class="next" href="../08_scaling_laws/deep.html"><span class="nav-label">下一篇 Deep &rarr;</span><span class="nav-title">Scaling Laws</span></a>
+  </nav>
+
+</div>
+</body>
+</html>

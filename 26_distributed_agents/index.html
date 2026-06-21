@@ -1,0 +1,137 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>线上 Agent 分布式</title>
+  <link rel="stylesheet" href="../assets/style.css">
+  <style>
+    .worked{background:#161b22;border-left:3px solid var(--ac,#58a6ff);border-radius:0 8px 8px 0;padding:0.9rem 1.1rem;margin:1rem 0;font-size:0.92rem;}
+    .worked h4{margin:0 0 0.5rem;font-size:0.95rem;color:var(--ac,#58a6ff);}
+  </style>
+</head>
+<body>
+<div class="container">
+
+  <nav class="breadcrumb">
+    <a href="../index.html">Index</a>
+    <span class="sep">/</span>
+    <span>26 线上 Agent 分布式</span>
+  </nav>
+
+  <header class="page-header">
+    <span class="tag tag-surface">工程与上线</span>
+    <h1>线上 Agent 分布式：从 demo 到扛量</h1>
+    <p class="subtitle">单机 demo 跑通是一回事，<strong>线上多副本、扛并发、不丢状态、控成本</strong>是另一回事。这一章讲把 <a href="../10_agent/index.html" style="color:var(--ac)">agent</a> 部署成分布式服务要解决的几件事，并用一笔账说明"真正的瓶颈往往不是你的代码"。零公式、关键词锚定，agent 开发者视角。</p>
+    <a class="depth-toggle" href="deep.html">更深一层：Temporal 编排/背压流控/幂等实现/模型路由/SLA &rarr;</a>
+  </header>
+
+  <section class="step">
+    <span class="step-label">地基</span>
+    <h2>无状态横向扩 + 状态外置</h2>
+    <p class="lead">想多副本 + 负载均衡，服务必须<strong>无状态</strong>——任何一个副本都能处理任何请求。但 agent 天然有状态（对话历史、任务进度、记忆）。解法：<strong>把状态从进程内存搬到外部</strong>（<a href="../25_caching_redis/index.html" style="color:var(--ac)">Redis</a> / DB），进程只做无状态的计算。</p>
+    <div class="fig fig-wide">
+      <svg viewBox="0 0 760 180" xmlns="http://www.w3.org/2000/svg" font-family="Inter, sans-serif">
+        <defs><marker id="ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 0 L10 5 L0 10z" fill="#484f58"/></marker></defs>
+        <rect x="20" y="70" width="100" height="40" rx="6" fill="#161b22" stroke="#30363d"/><text x="70" y="94" text-anchor="middle" fill="#e6edf3" font-size="11">请求</text>
+        <line x1="122" y1="90" x2="158" y2="90" stroke="#484f58" stroke-width="1.5" marker-end="url(#ar)"/>
+        <rect x="160" y="68" width="110" height="44" rx="6" fill="#58a6ff15" stroke="#58a6ff"/><text x="215" y="88" text-anchor="middle" fill="#58a6ff" font-size="10" font-weight="600">负载均衡</text><text x="215" y="103" text-anchor="middle" fill="#8b949e" font-size="9">分发到任一副本</text>
+        <rect x="320" y="30" width="120" height="34" rx="5" fill="#bc8cff15" stroke="#bc8cff"/><text x="380" y="51" text-anchor="middle" fill="#bc8cff" font-size="10">agent 副本 1</text>
+        <rect x="320" y="73" width="120" height="34" rx="5" fill="#bc8cff15" stroke="#bc8cff"/><text x="380" y="94" text-anchor="middle" fill="#bc8cff" font-size="10">agent 副本 2（无状态）</text>
+        <rect x="320" y="116" width="120" height="34" rx="5" fill="#bc8cff15" stroke="#bc8cff"/><text x="380" y="137" text-anchor="middle" fill="#bc8cff" font-size="10">agent 副本 N</text>
+        <line x1="270" y1="90" x2="318" y2="47" stroke="#484f58" stroke-width="1.2" marker-end="url(#ar)"/>
+        <line x1="270" y1="90" x2="318" y2="90" stroke="#484f58" stroke-width="1.2" marker-end="url(#ar)"/>
+        <line x1="270" y1="90" x2="318" y2="133" stroke="#484f58" stroke-width="1.2" marker-end="url(#ar)"/>
+        <rect x="500" y="68" width="130" height="44" rx="6" fill="#3fb95015" stroke="#3fb950"/><text x="565" y="88" text-anchor="middle" fill="#3fb950" font-size="10" font-weight="600">Redis / DB</text><text x="565" y="103" text-anchor="middle" fill="#8b949e" font-size="9">会话/记忆/进度</text>
+        <line x1="442" y1="60" x2="498" y2="84" stroke="#3fb950" stroke-width="1.2" stroke-dasharray="4,3" marker-end="url(#ar)"/>
+        <line x1="442" y1="133" x2="498" y2="100" stroke="#3fb950" stroke-width="1.2" stroke-dasharray="4,3" marker-end="url(#ar)"/>
+      </svg>
+      <div class="fig-caption">状态外置到 Redis/DB → agent 副本无状态 → 负载均衡随意分发 → 想扩就加副本。</div>
+    </div>
+  </section>
+
+  <section class="step">
+    <span class="step-label">长任务</span>
+    <h2>编排与长任务：队列 + worker + 断点续跑</h2>
+    <p class="lead">agent 任务常常<strong>耗时长、多步</strong>（可能几十秒到几分钟），不能让一个 HTTP 请求干等。生产做法：</p>
+    <ul>
+      <li><strong>任务队列 + worker 池：</strong>请求进队列（Redis/SQS/Kafka），后台 worker 异步执行，结果通过 WebSocket/轮询回传（OneRoof 的 WebSocket、D3 的并行分支都是这思路）。</li>
+      <li><strong>断点续跑：</strong>每步状态落库，worker 挂了换一个从断点接着跑，不用从头来。</li>
+      <li><strong>幂等（idempotency）：</strong>重试要安全——<strong>同一步重跑不能产生双重副作用</strong>。</li>
+    </ul>
+    <div class="worked">
+      <h4>幂等为什么关键（一个例子）</h4>
+      agent 任务第 7 步"给用户发确认邮件"，发完 worker 崩了、没记下"已发"。换个 worker 从第 7 步重跑 → <strong>用户收到两封邮件</strong>。<br>
+      解法：给每个有副作用的操作一个 <strong>幂等键</strong>（如 task_id+step），执行前先查"这个键做过没"，做过就跳过。重试就安全了。<strong>毒任务</strong>（反复失败的）进死信队列别无限重试。
+    </div>
+  </section>
+
+  <section class="step">
+    <span class="step-label">瓶颈</span>
+    <h2>真正的瓶颈通常是 LLM，不是你的代码</h2>
+    <div class="worked">
+      <h4>扩容算一笔账：谁先到顶</h4>
+      你的无状态服务加副本能轻松扛到几千 QPS。但假设 LLM API 配额是 <strong>每分钟 500 次请求</strong>（RPM），而每个 agent 任务平均要调 LLM <strong>8 次</strong>（多步循环）→ 你实际只能跑 <strong>500/8 ≈ 60 个任务/分钟</strong>。<br>
+      → <strong>瓶颈是 LLM 配额，不是你的机器</strong>。加再多副本也没用——它们只会一起撞 LLM 的限流墙。
+    </div>
+    <ul>
+      <li><strong>配额 / 限流：</strong>提 LLM API 配额；自己也要限流排队，别把配额一次打爆触发 429。</li>
+      <li><strong>模型路由：</strong>简单步骤走便宜快的模型，难的才上贵模型（<a href="../11_reasoning/index.html" style="color:var(--ac)">推理模型</a>尤其贵，见 <a href="../36_system_design/index.html" style="color:var(--ac)">System Design</a>）。</li>
+      <li><strong>缓存：</strong>响应/语义/embedding 缓存挡掉大量重复调用（<a href="../25_caching_redis/index.html" style="color:var(--ac)">上一章</a>）。</li>
+      <li><strong>降级 fallback + 熔断：</strong>主模型挂了/超时 → 切备用模型或返回兜底；某依赖连续失败就<strong>熔断</strong>（暂时不调、快速失败），别让整条链被它拖死。</li>
+    </ul>
+  </section>
+
+  <section class="step">
+    <span class="step-label">可靠性</span>
+    <h2>可观测 + 护栏</h2>
+    <ul>
+      <li><strong>追踪（trace）每一步：</strong>agent 多步且不确定，要记录每步的输入/工具调用/输出，出问题能回放定位（见 <a href="../35_observability/index.html" style="color:var(--ac)">可观测/LLMOps</a>）。</li>
+      <li><strong>成本 / 延迟监控：</strong>盯每请求的 token/钱/步数，异常告警。</li>
+      <li><strong>护栏：</strong>最大步数、预算上限、危险操作 human-in-the-loop、熔断（见 <a href="../10_agent/deep.html" style="color:var(--ac)">Agent 章 §4</a>、<a href="../30_guardrails_safety/index.html" style="color:var(--ac)">Guardrails</a>）——分布式下更要硬性兜底，否则一个失控 agent 能放大成事故（无限循环烧掉一大笔钱）。</li>
+    </ul>
+  </section>
+
+  <section class="concept">
+    <h2>面试会这么问</h2>
+    <div class="interview-qa" onclick="this.classList.toggle('open')">
+      <div class="question">怎么把一个 agent 服务做成能横向扩的分布式系统？</div>
+      <div class="answer"><p>关键是<strong>无状态 + 状态外置</strong>：把会话/记忆/任务进度搬到 Redis/DB，agent 副本本身无状态，这样负载均衡能随意分发、加副本就扩容。长任务用<strong>队列 + worker 池</strong>异步跑、状态落库支持<strong>断点续跑</strong>和<strong>幂等重试</strong>（同一步重跑不出双重副作用，靠幂等键）。</p></div>
+    </div>
+    <div class="interview-qa" onclick="this.classList.toggle('open')">
+      <div class="question">分布式 agent 扩容时真正的瓶颈是什么？</div>
+      <div class="answer"><p>通常不是你的代码（无状态好扩），而是<strong>下游 LLM</strong>——rate limit/配额、延迟、成本。举例：LLM 配额 500 RPM、每任务调 8 次，就只能跑 ~60 任务/分钟，加再多副本也只是一起撞限流墙。对策：提配额 + 自己限流排队、<strong>模型路由</strong>（便宜模型扛大头）、<strong>缓存</strong>挡重复、<strong>降级 fallback</strong>。还有 Vector DB 的 QPS、DB 点查并发也要看。</p></div>
+    </div>
+    <div class="interview-qa" onclick="this.classList.toggle('open')">
+      <div class="question">长任务 agent 怎么保证可靠？为什么幂等重要？</div>
+      <div class="answer"><p>每步<strong>状态落库</strong>（断点续跑）、重试<strong>幂等</strong>、设<strong>超时和重试上限</strong>、毒任务进死信队列。幂等关键在于：worker 在"已执行副作用但没记下"时崩溃，换 worker 重跑会<strong>重复副作用</strong>（如发两封邮件）——给每个副作用操作一个<strong>幂等键</strong>、执行前查做过没。再加<strong>追踪/监控</strong>回放定位、<strong>护栏</strong>（最大步数/预算/熔断/人工确认）兜底。</p></div>
+    </div>
+  </section>
+
+  <section class="concept">
+    <h2>别说错的话</h2>
+    <table class="comparison">
+      <tr><th>别这么说</th><th>为什么错</th></tr>
+      <tr><td class="bad">加机器就能线性扩 agent</td><td>代码能扩，但下游 LLM 配额/延迟才是瓶颈，加副本只会一起撞限流墙。</td></tr>
+      <tr><td class="bad">状态放进程内存就行</td><td>那样无法多副本/重启会丢状态；要外置到 Redis/DB。</td></tr>
+      <tr><td class="bad">长任务用一个同步请求扛着</td><td>会超时、占连接；要队列 + worker 异步 + 断点续跑。</td></tr>
+      <tr><td class="bad">重试直接重跑就行</td><td>没有幂等会重复副作用（发两封邮件/扣两次款）；要幂等键。</td></tr>
+    </table>
+  </section>
+
+  <section class="sources">
+    <h2>Sources</h2>
+    <ul>
+      <li data-idx="1"><a href="https://www.anthropic.com/engineering/building-effective-agents">Anthropic — Building Effective Agents</a></li>
+      <li data-idx="2"><a href="https://12factor.net/">The Twelve-Factor App（无状态/状态外置原则）</a></li>
+    </ul>
+  </section>
+
+  <nav class="page-nav">
+    <a href="../25_caching_redis/index.html"><span class="nav-label">&larr; 上一篇</span><span class="nav-title">缓存 / Redis</span></a>
+    <a class="next" href="../index.html"><span class="nav-label">回到目录 &rarr;</span><span class="nav-title">Index</span></a>
+  </nav>
+
+</div>
+</body>
+</html>

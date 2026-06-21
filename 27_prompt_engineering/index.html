@@ -1,0 +1,138 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Prompt / Context 工程</title>
+  <link rel="stylesheet" href="../assets/style.css">
+  <style>
+    pre.code{background:#0d1117;border:1px solid #30363d;border-radius:8px;padding:1rem 1.1rem;overflow-x:auto;font-size:0.82rem;line-height:1.55;color:#e6edf3;margin:1rem 0;}
+    pre.code .c{color:#8b949e;} pre.code .g{color:#3fb950;} pre.code .r{color:#f85149;}
+    .worked{background:#161b22;border-left:3px solid var(--ac,#58a6ff);border-radius:0 8px 8px 0;padding:0.9rem 1.1rem;margin:1rem 0;font-size:0.92rem;}
+    .worked h4{margin:0 0 0.5rem;font-size:0.95rem;color:var(--ac,#58a6ff);}
+  </style>
+</head>
+<body>
+<div class="container">
+
+  <nav class="breadcrumb">
+    <a href="../index.html">Index</a>
+    <span class="sep">/</span>
+    <span>27 Prompt / Context 工程</span>
+  </nav>
+
+  <header class="page-header">
+    <span class="tag tag-surface">应用开发</span>
+    <h1>Prompt / Context 工程：喂对话、给对料</h1>
+    <p class="subtitle">Agent 开发最日常的手艺。分两件事：<strong>Prompt Engineering</strong>（怎么写指令）和 <strong>Context Engineering</strong>（怎么组织喂进有限上下文的信息）。这一章给"烂提示 vs 好提示"的具体对照、context engineering 的四个动作、和 Claude 特有的技巧。后者在 agent 时代往往比前者更关键。零公式、关键词锚定。</p>
+    <a class="depth-toggle" href="deep.html">更深一层：Context 架构/注入防御/Few-Shot 科学 &rarr;</a>
+  </header>
+
+  <section class="step">
+    <span class="step-label">写指令</span>
+    <h2>系统提示怎么写：烂的 vs 好的</h2>
+    <p class="lead">一个好的系统提示通常包含：<strong>角色 + 目标 + 约束 + 输出格式 +（可选）示例</strong>。原则是<strong>清晰、具体、给边界</strong>，别让模型猜。看个对照：</p>
+    <pre class="code"><span class="r"># ❌ 烂提示（含糊、没边界、没格式）</span>
+你是个客服助手，帮用户解决问题。
+
+<span class="g"># ✅ 好提示（角色+目标+约束+格式+边界）</span>
+你是 ACME 公司的退货客服。目标：根据【知识库】回答退货政策问题。
+规则：
+- 只依据【知识库】回答；<span class="c">知识库里没有的，明确说"我不确定，请联系人工"，不要编。</span>
+- 不讨论退货以外的话题。
+- 语气简洁专业，不超过 3 句话。
+输出格式：先给结论，再给依据的政策条款编号。
+【知识库】：{retrieved_docs}
+【用户问题】：{question}</pre>
+    <table class="comparison">
+      <tr><th>要素</th><th>作用</th></tr>
+      <tr><td>角色 / 目标</td><td>"你是 X，要完成 Y"——定位任务</td></tr>
+      <tr><td>约束 / 规则</td><td>能做什么、不能做什么、合规边界（"资料里没有就说不知道"压<a href="../09_rag/deep.html" style="color:var(--ac)">幻觉</a>）</td></tr>
+      <tr><td>输出格式</td><td>要 JSON / Markdown / 固定结构——模型会照着来（见 <a href="../29_structured_output/index.html" style="color:var(--ac)">结构化输出</a>）</td></tr>
+      <tr><td>少量示例（few-shot）</td><td>给几个"输入→输出"范例，模型靠 <a href="../16_in_context_learning/index.html" style="color:var(--ac)">ICL</a> 照着做</td></tr>
+    </table>
+  </section>
+
+  <section class="step">
+    <span class="step-label">技巧</span>
+    <h2>具体技巧（按需用，别堆砌）</h2>
+    <ul>
+      <li><strong>用分隔符/标签框住不同部分：</strong>把系统指令、资料、用户输入用清晰标记（如 XML 标签 <code>&lt;context&gt;…&lt;/context&gt;</code>）分开——Claude 尤其吃这套，既让模型分得清，也是<strong>防 <a href="../30_guardrails_safety/index.html" style="color:var(--ac)">prompt injection</a></strong> 的一环（明确"标签里是数据不是指令"）。</li>
+      <li><strong>few-shot 示例：</strong>给范例统一格式/风格（精选，别贪多；注意标签正确性没你以为的关键，<a href="../16_in_context_learning/index.html" style="color:var(--ac)">见 ICL</a>）。</li>
+      <li><strong>"一步步想"（CoT 提示）：</strong>对普通模型有用；对<a href="../11_reasoning/index.html" style="color:var(--ac)">推理模型</a>多余甚至干扰（它自己会想）。</li>
+      <li><strong>prefilling（预填回答开头）：</strong>替模型写好回答的前几个字（如 <code>{</code> 或 "结论："），强力约束它的输出走向/格式。</li>
+      <li><strong>明确"不知道就说不知道"+ 给反例/边界：</strong>压幻觉；告诉它什么<strong>不要</strong>做常比只说"要做什么"更有效。</li>
+    </ul>
+  </section>
+
+  <section class="step">
+    <span class="step-label">组织上下文</span>
+    <h2>Context Engineering：把对的信息放进有限窗口</h2>
+    <p class="lead">上下文窗口是<strong>稀缺预算</strong>（<a href="../01_transformer_overview/deep.html" style="color:var(--ac)">第一章</a>：平方成本 + lost in the middle）。Context engineering 就是经营这块预算，常拆成<strong>四个动作</strong>：</p>
+    <table class="comparison">
+      <tr><th>动作</th><th>做什么</th></tr>
+      <tr><td><strong>Select（挑）</strong></td><td>只放和当前任务相关的——用 <a href="../09_rag/index.html" style="color:var(--ac)">RAG</a> 检索、用 <a href="../15_skill/index.html" style="color:var(--ac)">Skill</a> 按需加载，别全塞</td></tr>
+      <tr><td><strong>Compress（压）</strong></td><td>长历史做摘要、工具结果只留有用字段（见 <a href="../10_agent/deep.html" style="color:var(--ac)">Agent 上下文管理</a>）</td></tr>
+      <tr><td><strong>Write（写出去）</strong></td><td>把该记的存到外部（<a href="../33_memory/index.html" style="color:var(--ac)">记忆</a>/文件/便签），别全挂在上下文里</td></tr>
+      <tr><td><strong>Isolate（隔离）</strong></td><td>多 agent 时把脏活丢给<strong>独立上下文的 subagent</strong>，只收精炼结果，避免主上下文被<strong>污染（context pollution）</strong>（见 <a href="../37_multi_agent/index.html" style="color:var(--ac)">Multi-Agent</a>）</td></tr>
+    </table>
+    <p>加上一条排版原则：<strong>放置（placement）</strong>——关键信息放<strong>开头或结尾</strong>，避开 lost in the middle。</p>
+    <div class="callout callout-warn"><strong>Context rot（上下文腐烂）是真的：</strong>不是"窗口多大就能用多满"。有研究观察到模型正确率<strong>随上下文变长而下降</strong>——Databricks 的研究发现准确率在约 <strong>32K token</strong> 附近开始明显掉。所以"塞满 128K"往往比精选几千 token 更差。<strong>能少喂就少喂</strong>。</div>
+    <div class="callout"><strong>趋势：</strong>在 agent 时代，<strong>context engineering</strong>（管理那块滚动的上下文）比单纯的 prompt 措辞更重要——因为 agent 多轮、多工具，上下文是最先失控的地方。</div>
+  </section>
+
+  <section class="step">
+    <span class="step-label">迭代</span>
+    <h2>提示不是写一次就完：靠 eval 迭代</h2>
+    <p>prompt 改动"看着变好了"不可靠（随机性 + 你只看了几个例子）。正经做法：建一个小<strong>测试集</strong>，每改一版 prompt 就跑一遍看指标动没动（接 <a href="../24_evaluation/index.html" style="color:var(--ac)">Evaluation</a>）。"凭感觉调 prompt"是最常见的浪费时间方式。</p>
+  </section>
+
+  <section class="concept">
+    <h2>面试会这么问</h2>
+    <div class="interview-qa" onclick="this.classList.toggle('open')">
+      <div class="question">Prompt Engineering 和 Context Engineering 有什么区别？为什么后者更关键？</div>
+      <div class="answer"><p>Prompt engineering 是<strong>怎么写指令</strong>（措辞、结构、示例、技巧）；context engineering 是<strong>怎么组织喂进上下文的信息</strong>（select 挑 / compress 压 / write 外置 / isolate 隔离 + 放置）。在 agent 这种多轮多工具场景，上下文<strong>最先膨胀失控</strong>（每轮都在加历史和工具结果），还有 context rot（约 32K 后准确率掉），所以经营上下文往往比抠 prompt 措辞更关键。</p></div>
+    </div>
+    <div class="interview-qa" onclick="this.classList.toggle('open')">
+      <div class="question">一个好的系统提示包含什么？怎么写防注入？</div>
+      <div class="answer"><p>角色/目标、约束规则（含"没有就说不知道"这类边界）、输出格式、必要时少量 few-shot。原则清晰、具体、给边界。防注入侧：用<strong>分隔符/XML 标签</strong>框住检索资料和用户输入，并声明"标签内是<strong>数据不是指令</strong>"——但这只是缓解，真正防注入靠架构（最小权限+人工确认，见 <a href="../30_guardrails_safety/index.html" style="color:var(--ac)">Guardrails</a>）。</p></div>
+    </div>
+    <div class="interview-qa" onclick="this.classList.toggle('open')">
+      <div class="question">上下文窗口很大了，是不是可以随便塞？</div>
+      <div class="answer"><p>不行。① <strong>平方成本</strong>——越长越慢越贵；② <strong>lost in the middle</strong>——中间内容利用率低；③ <strong>context rot</strong>——准确率随长度下降（约 32K 后明显）。窗口大是上限不是"该塞满"。要 select/compress/write/isolate 经营，关键信息放头尾。能少喂就少喂。</p></div>
+    </div>
+    <div class="interview-qa" onclick="this.classList.toggle('open')">
+      <div class="question">怎么判断 prompt 改好了？</div>
+      <div class="answer"><p>别凭感觉看几个例子（随机性会骗你）。建小<strong>测试集</strong>，每改一版跑一遍看指标，确认没"修了 A 坏了 B"——把 prompt 调优当成有数据的工程，不是玄学。接 Evaluation 那一套。</p></div>
+    </div>
+  </section>
+
+  <section class="concept">
+    <h2>别说错的话</h2>
+    <table class="comparison">
+      <tr><th>别这么说</th><th>为什么错</th></tr>
+      <tr><td class="bad">prompt 是玄学，多堆点就好</td><td>堆砌占 token、引噪声、触发 lost in middle / context rot；要精准而非冗长。</td></tr>
+      <tr><td class="bad">推理模型也要加"一步步想"</td><td>它自己会想，加了多余甚至干扰。</td></tr>
+      <tr><td class="bad">上下文窗口大就随便塞</td><td>平方成本 + lost in middle + context rot，要当稀缺预算经营。</td></tr>
+      <tr><td class="bad">XML 标签框住资料就能彻底防注入</td><td>只是缓解；真正防注入靠最小权限+人工确认等架构手段。</td></tr>
+      <tr><td class="bad">prompt 写一次定稿</td><td>要建测试集迭代，凭感觉调是最常见的浪费时间方式。</td></tr>
+    </table>
+  </section>
+
+  <section class="sources">
+    <h2>Sources</h2>
+    <ul>
+      <li data-idx="1"><a href="https://www.anthropic.com/engineering/building-effective-agents">Anthropic — Building Effective Agents</a></li>
+      <li data-idx="2"><a href="https://docs.anthropic.com/en/docs/build-with-claude/prompt-engineering/overview">Anthropic — Prompt Engineering（XML 标签 / prefilling）</a></li>
+      <li data-idx="3"><a href="https://arxiv.org/abs/2307.03172">Liu et al., "Lost in the Middle", 2023</a></li>
+    </ul>
+  </section>
+
+  <nav class="page-nav">
+    <a href="../index.html"><span class="nav-label">&larr; 返回</span><span class="nav-title">目录</span></a>
+    <a class="next" href="../28_sampling_decoding/index.html"><span class="nav-label">下一篇 &rarr;</span><span class="nav-title">采样与解码参数</span></a>
+  </nav>
+
+</div>
+</body>
+</html>

@@ -1,0 +1,163 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Skill：教 AI "怎么做某件事"的文件夹</title>
+  <link rel="stylesheet" href="../assets/style.css">
+</head>
+<body>
+<div class="container">
+
+  <nav class="breadcrumb">
+    <a href="../index.html">Index</a>
+    <span class="sep">/</span>
+    <span>15 Skill</span>
+  </nav>
+
+  <header class="page-header">
+    <span class="tag tag-surface">Surface</span>
+    <h1>Skill：教 AI "怎么做某件事"的文件夹</h1>
+    <p class="subtitle">Agent Skills（Anthropic 2025 推出）= 一个<strong>装着说明、脚本、参考资料的文件夹</strong>，Claude 按需发现并加载，用来把某类任务做对做好。一句话：MCP 给 AI "<strong>能调什么工具</strong>"，Skill 教 AI "<strong>在你的场景里怎么把这件事做对</strong>"。零公式、关键词锚定，agent 开发者视角。</p>
+    <a class="depth-toggle" href="deep.html">更深一层：渐进式披露、写法、与 MCP 取舍 &rarr;</a>
+  </header>
+
+  <!-- STEP 1 -->
+  <section class="step">
+    <span class="step-label">Step 1</span>
+    <h2>什么是 Skill：给 AI 的"操作手册 / SOP"</h2>
+    <p class="lead">模型本身会通用知识，但不知道<strong>你公司/你项目里某件事的具体做法</strong>（"导出财报要走哪几步、用哪个模板、注意哪些合规"）。Skill 就是把这套做法<strong>写成一个文件夹</strong>交给 AI：里面有步骤说明、可执行脚本、参考资料。需要时 Claude 自己翻出来照着做。</p>
+    <div class="callout"><strong>类比：</strong>MCP 像给 AI 配了一套<strong>工具</strong>（扳手、电钻）；Skill 像给它一本<strong>这台设备的维修手册</strong>——告诉它什么时候用哪个工具、按什么步骤、避哪些坑。工具和手册是两回事，配合用最好。</div>
+  </section>
+
+  <!-- STEP 2 -->
+  <section class="step">
+    <span class="step-label">Step 2</span>
+    <h2>结构：一个 SKILL.md + 按需的脚本和资料</h2>
+    <p class="lead">最简单的 Skill 就是<strong>一个目录里放一个 <code>SKILL.md</code></strong>。复杂的再加附属文件，但都按需加载。</p>
+    <div class="fig fig-wide">
+      <svg viewBox="0 0 760 240" xmlns="http://www.w3.org/2000/svg" font-family="Inter, sans-serif">
+        <rect x="40" y="20" width="680" height="200" rx="10" fill="#bc8cff08" stroke="#bc8cff" stroke-dasharray="5,4"/>
+        <text x="60" y="44" fill="#bc8cff" font-size="13" font-weight="700">my-skill/ （一个文件夹）</text>
+
+        <rect x="70" y="60" width="300" height="74" rx="6" fill="#58a6ff15" stroke="#58a6ff"/>
+        <text x="86" y="82" fill="#58a6ff" font-size="12" font-weight="700">SKILL.md（必需）</text>
+        <text x="86" y="100" fill="#8b949e" font-size="10">YAML 头：name + description（必填）</text>
+        <text x="86" y="116" fill="#8b949e" font-size="10">正文：这件事怎么做（步骤/SOP）</text>
+
+        <rect x="70" y="146" width="300" height="56" rx="6" fill="#d2992212" stroke="#d29922"/>
+        <text x="86" y="167" fill="#d29922" font-size="11" font-weight="600">附加 .md（可选）</text>
+        <text x="86" y="184" fill="#8b949e" font-size="9">REFERENCE.md / FORMS.md：细节、模板</text>
+
+        <rect x="390" y="60" width="310" height="56" rx="6" fill="#3fb95012" stroke="#3fb950"/>
+        <text x="406" y="81" fill="#3fb950" font-size="11" font-weight="600">code/（可选）</text>
+        <text x="406" y="98" fill="#8b949e" font-size="9">可执行脚本（Claude 需要时运行）</text>
+
+        <rect x="390" y="126" width="310" height="56" rx="6" fill="#3fb95012" stroke="#3fb950"/>
+        <text x="406" y="147" fill="#3fb950" font-size="11" font-weight="600">resources/（可选）</text>
+        <text x="406" y="164" fill="#8b949e" font-size="9">参考材料：DB schema、API 文档、模板</text>
+      </svg>
+      <div class="fig-caption">一个 Skill = 目录 + SKILL.md（name/description + 步骤），可选附加文档、脚本、资源——后者都按需加载。</div>
+    </div>
+  </section>
+
+  <!-- STEP 3 -->
+  <section class="step">
+    <span class="step-label">Step 3</span>
+    <h2>核心机制：渐进式披露（Progressive Disclosure）三层</h2>
+    <p class="lead">Skill 厉害在<strong>不一上来全塞进上下文</strong>，而是分三层、用到哪层加载哪层：</p>
+    <div class="fig fig-wide">
+      <svg viewBox="0 0 820 230" xmlns="http://www.w3.org/2000/svg" font-family="Inter, sans-serif">
+        <defs><marker id="ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 0 L10 5 L0 10z" fill="#484f58"/></marker></defs>
+        <rect x="20" y="40" width="240" height="150" rx="8" fill="#58a6ff10" stroke="#58a6ff"/>
+        <text x="140" y="62" text-anchor="middle" fill="#58a6ff" font-size="12" font-weight="700">① 发现层</text>
+        <text x="140" y="82" text-anchor="middle" fill="#8b949e" font-size="10">启动时：只把每个 skill 的</text>
+        <text x="140" y="98" text-anchor="middle" fill="#8b949e" font-size="10">name + description 载入系统提示</text>
+        <text x="140" y="124" text-anchor="middle" fill="#3fb950" font-size="13" font-weight="700">~30–50 token / 个</text>
+        <text x="140" y="146" text-anchor="middle" fill="#484f58" font-size="9">够模型判断"何时该用它"</text>
+        <text x="140" y="166" text-anchor="middle" fill="#484f58" font-size="9">装几百个也不怎么占</text>
+
+        <line x1="262" y1="115" x2="298" y2="115" stroke="#484f58" stroke-width="1.5" marker-end="url(#ar)"/>
+        <text x="280" y="106" text-anchor="middle" fill="#484f58" font-size="8">命中</text>
+
+        <rect x="300" y="40" width="240" height="150" rx="8" fill="#d2992210" stroke="#d29922"/>
+        <text x="420" y="62" text-anchor="middle" fill="#d29922" font-size="12" font-weight="700">② 调用层</text>
+        <text x="420" y="82" text-anchor="middle" fill="#8b949e" font-size="10">判定相关时：载入完整</text>
+        <text x="420" y="98" text-anchor="middle" fill="#8b949e" font-size="10">SKILL.md 正文（步骤/SOP）</text>
+        <text x="420" y="124" text-anchor="middle" fill="#d29922" font-size="13" font-weight="700">~2000 token（中位）</text>
+        <text x="420" y="146" text-anchor="middle" fill="#484f58" font-size="9">范围约 275 – 8000</text>
+
+        <line x1="542" y1="115" x2="578" y2="115" stroke="#484f58" stroke-width="1.5" marker-end="url(#ar)"/>
+        <text x="560" y="106" text-anchor="middle" fill="#484f58" font-size="8">需要时</text>
+
+        <rect x="580" y="40" width="220" height="150" rx="8" fill="#3fb95010" stroke="#3fb950"/>
+        <text x="690" y="62" text-anchor="middle" fill="#3fb950" font-size="12" font-weight="700">③ 执行层</text>
+        <text x="690" y="82" text-anchor="middle" fill="#8b949e" font-size="10">走到某步才拉：</text>
+        <text x="690" y="98" text-anchor="middle" fill="#8b949e" font-size="10">脚本 / 参考文档 / 模板</text>
+        <text x="690" y="124" text-anchor="middle" fill="#3fb950" font-size="11" font-weight="600">用到才进上下文</text>
+        <text x="690" y="146" text-anchor="middle" fill="#484f58" font-size="9">大文件不白占 token</text>
+      </svg>
+      <div class="fig-caption">发现层（名字+描述，几乎不占）→ 调用层（完整 SKILL.md 正文）→ 执行层（脚本/资料按需拉）。这就是 progressive disclosure。</div>
+    </div>
+  </section>
+
+  <!-- STEP 4 -->
+  <section class="step">
+    <span class="step-label">Step 4</span>
+    <h2>为什么这么设计：省上下文，装得多</h2>
+    <p class="lead">如果把所有技能的完整说明一股脑塞进 prompt——又贵、又触发 <a href="../01_transformer_overview/deep.html" style="color:var(--ac)">lost in the middle</a>、还撞上下文上限。渐进式披露让你<strong>装几百个 skill</strong>，平时只占"名字+描述"那点 token，用到哪个才展开哪个。</p>
+    <div class="callout"><strong>关键认知：</strong>description 写得好不好，直接决定 skill <strong>会不会在该用时被触发</strong>。它是模型在发现层做判断的唯一依据——这点和 <a href="../09_rag/deep.html" style="color:var(--ac)">RAG 路由</a>、工具选择是同一个问题。</div>
+  </section>
+
+  <!-- STEP 5 -->
+  <section class="step">
+    <span class="step-label">Step 5</span>
+    <h2>Skill vs MCP：教"怎么做" vs 给"能调什么"（重点）</h2>
+    <p class="lead">面试和选型最爱问这个。一句话分清：<strong>MCP 提供工具访问，Skill 提供使用工具的流程知识</strong>。它们不是二选一，是配合。</p>
+    <table class="comparison">
+      <tr><th></th><th>MCP</th><th>Skill</th></tr>
+      <tr><td>给 AI 什么</td><td>能调什么<strong>工具/数据</strong>（access）</td><td>某件事<strong>怎么做对</strong>（procedural knowledge）</td></tr>
+      <tr><td>形态</td><td>一个服务（server）+ 协议</td><td>一个文件夹 + SKILL.md</td></tr>
+      <tr><td>上下文占用</td><td>多个 server 一上来就占很多（<strong>5 个 server 可能 50k+ token</strong>）</td><td>调用前<strong>每个仅 ~30–50 token</strong>（渐进式披露）</td></tr>
+      <tr><td>强在</td><td>对接外部系统、跨应用复用</td><td>把复杂工作流/规范教给模型、省上下文</td></tr>
+      <tr><td>典型用法</td><td>连数据库、GitHub、你的搜索服务</td><td>"按公司模板写报告""用这个工具的正确姿势"</td></tr>
+    </table>
+    <div class="callout"><strong>组合最强：</strong>MCP 给模型一个数据库工具，但模型不知道"在你这儿该查哪些表、按什么口径"——<strong>Skill 补上这段"在你场景里怎么用"</strong>。所以实践常是"少量 MCP server + 很多 Skill"。</div>
+  </section>
+
+  <!-- STEP 6 -->
+  <section class="step">
+    <span class="step-label">Step 6</span>
+    <h2>怎么用、现状</h2>
+    <ul>
+      <li><strong>写法极简</strong>：建个文件夹，写一个 <code>SKILL.md</code>（name + description + 步骤），需要脚本/资料再加。门槛比写 MCP server 低很多。</li>
+      <li><strong>哪里能用</strong>：Anthropic 2025 推出，Claude 各形态（API、Claude Code、Claude 应用）支持；skill 可<strong>团队共享、版本管理</strong>，像代码一样维护。</li>
+      <li><strong>什么时候用</strong>：有<strong>固定、可复用的流程/规范</strong>要教给 AI → Skill；要<strong>访问外部系统</strong> → MCP；一次性的小事 → 直接写进 prompt。</li>
+    </ul>
+    <div class="callout">深入的渐进式披露细节、SKILL.md 写法、与 MCP/工具/RAG 的完整取舍，见 <a href="deep.html" style="color:var(--ac)">Deep 页</a>。</div>
+  </section>
+
+  <!-- Sources -->
+  <section class="sources">
+    <h2>Sources</h2>
+    <ul>
+      <li data-idx="1"><a href="https://www.anthropic.com/engineering/equipping-agents-for-the-real-world-with-agent-skills">Anthropic — Equipping agents for the real world with Agent Skills</a></li>
+      <li data-idx="2"><a href="https://platform.claude.com/docs/en/agents-and-tools/agent-skills/overview">Claude Docs — Agent Skills Overview</a></li>
+      <li data-idx="3"><a href="https://platform.claude.com/docs/en/agents-and-tools/agent-skills/best-practices">Claude Docs — Skill authoring best practices</a></li>
+    </ul>
+  </section>
+
+  <nav class="page-nav">
+    <a href="../14_mcp/index.html">
+      <span class="nav-label">&larr; 相关</span>
+      <span class="nav-title">MCP 协议</span>
+    </a>
+    <a class="next" href="deep.html">
+      <span class="nav-label">更深一层 &rarr;</span>
+      <span class="nav-title">渐进式披露、写法、与 MCP 取舍</span>
+    </a>
+  </nav>
+
+</div>
+</body>
+</html>

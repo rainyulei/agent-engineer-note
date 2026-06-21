@@ -1,0 +1,134 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>多模态 / VLM</title>
+  <link rel="stylesheet" href="../assets/style.css">
+  <style>
+    .worked{background:#161b22;border-left:3px solid var(--ac,#58a6ff);border-radius:0 8px 8px 0;padding:0.9rem 1.1rem;margin:1rem 0;font-size:0.92rem;}
+    .worked h4{margin:0 0 0.5rem;font-size:0.95rem;color:var(--ac,#58a6ff);}
+  </style>
+</head>
+<body>
+<div class="container">
+
+  <nav class="breadcrumb">
+    <a href="../index.html">Index</a>
+    <span class="sep">/</span>
+    <span>20 多模态 / VLM</span>
+  </nav>
+
+  <header class="page-header">
+    <span class="tag tag-surface">前沿技术</span>
+    <h1>多模态 / VLM：怎么让 LLM 看懂图</h1>
+    <p class="subtitle">视觉语言模型（Vision-Language Model）让模型能看图、读图问答。这一章把"图片怎么变成 token、两种 connector 怎么选、为什么一张图能吃掉上千 token、图文怎么对齐"讲到能落地。呼应 <a href="../12_project_oneroof/index.html" style="color:var(--ac)">OneRoof</a> 的图片搜索。零公式、关键词锚定。</p>
+    <a class="depth-toggle" href="deep.html">更深一层：ViT 数学/CLIP 对比学习/动态分辨率/视频/生成 &rarr;</a>
+  </header>
+
+  <section class="step">
+    <span class="step-label">结构</span>
+    <h2>VLM 三件套：视觉编码器 + 投影层 + LLM</h2>
+    <p class="lead">最主流的做法：图片不直接进 LLM，先变成一串"图像 token"，对齐到 LLM 的词向量空间，再和文字 token 一起处理。</p>
+    <div class="fig fig-wide">
+      <svg viewBox="0 0 760 130" xmlns="http://www.w3.org/2000/svg" font-family="Inter, sans-serif">
+        <defs><marker id="ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 0 L10 5 L0 10z" fill="#484f58"/></marker></defs>
+        <rect x="20" y="44" width="120" height="44" rx="6" fill="#161b22" stroke="#30363d"/><text x="80" y="70" text-anchor="middle" fill="#e6edf3" font-size="11">图片</text>
+        <line x1="142" y1="66" x2="178" y2="66" stroke="#484f58" stroke-width="1.5" marker-end="url(#ar)"/>
+        <rect x="180" y="40" width="150" height="52" rx="6" fill="#58a6ff15" stroke="#58a6ff"/><text x="255" y="60" text-anchor="middle" fill="#58a6ff" font-size="11" font-weight="600">视觉编码器</text><text x="255" y="76" text-anchor="middle" fill="#8b949e" font-size="9">切 patch → 向量（ViT）</text>
+        <line x1="332" y1="66" x2="368" y2="66" stroke="#484f58" stroke-width="1.5" marker-end="url(#ar)"/>
+        <rect x="370" y="40" width="150" height="52" rx="6" fill="#bc8cff15" stroke="#bc8cff"/><text x="445" y="60" text-anchor="middle" fill="#bc8cff" font-size="11" font-weight="600">投影层 connector</text><text x="445" y="76" text-anchor="middle" fill="#8b949e" font-size="9">对齐到词向量空间</text>
+        <line x1="522" y1="66" x2="558" y2="66" stroke="#484f58" stroke-width="1.5" marker-end="url(#ar)"/>
+        <rect x="560" y="40" width="180" height="52" rx="6" fill="#3fb95015" stroke="#3fb950"/><text x="650" y="60" text-anchor="middle" fill="#3fb950" font-size="11" font-weight="600">LLM</text><text x="650" y="76" text-anchor="middle" fill="#8b949e" font-size="9">图像 token + 文字 token 一起处理</text>
+      </svg>
+      <div class="fig-caption">图片 → 视觉编码器（ViT）切 patch 编码 → connector 对齐到 LLM 词向量空间 → 当成"图像 token"和文字一起喂进 LLM。</div>
+    </div>
+    <ul>
+      <li><strong>视觉编码器（常是 ViT）</strong>：把图切成固定大小的小块（patch，如 14×14 像素），每块编成一个向量——这就是图片版的"分词 + embedding"。一张图变成一串 patch 向量。</li>
+      <li><strong>投影层 / connector</strong>：把视觉向量"翻译"到 LLM 认识的词向量空间——图和文打通的关键一步（两种风格见下）。</li>
+      <li><strong>LLM</strong>：把图像 token 当作一串特殊的"词"，和文字 token 一起做 <a href="../02_self_attention/index.html" style="color:var(--ac)">attention</a>，于是能"边看图边说话"。</li>
+    </ul>
+  </section>
+
+  <section class="step">
+    <span class="step-label">connector</span>
+    <h2>两种 connector：直接投影 vs 重采样</h2>
+    <table class="comparison">
+      <tr><th>风格</th><th>怎么做</th><th>代表 / 取舍</th></tr>
+      <tr><td><strong>MLP 投影（直接）</strong></td><td>用一个小 MLP 把<strong>每个</strong> patch 向量映射成图像 token，patch 有多少图像 token 就有多少</td><td>LLaVA。简单、保留信息全；但 token 数 = patch 数，高分辨率会很多</td></tr>
+      <tr><td><strong>Cross-attention 重采样</strong></td><td>用一组<strong>固定数量的可学 query</strong>去"抽取"图里的信息，压成<strong>固定个数</strong>的图像 token（如 64 个）</td><td>Flamingo / Q-Former（BLIP-2）。token 数固定可控、省上下文；但可能丢细节</td></tr>
+    </table>
+    <p class="note"><strong>训练通常分阶段：</strong>① 先冻结视觉编码器和 LLM，<strong>只训 connector</strong>，用海量图文对把两边空间<strong>对齐</strong>；② 再用图文指令数据做<strong>指令微调</strong>，让它学会"看图回答问题/遵循指令"。这样花小代价把一个现成 LLM "接上眼睛"。</p>
+  </section>
+
+  <section class="step">
+    <span class="step-label">成本</span>
+    <h2>为什么一张图能吃掉上千 token</h2>
+    <div class="worked">
+      <h4>手算图像 token 数</h4>
+      ViT 把 224×224 的图按 14×14 切 patch → (224/14)² = 16×16 = <strong>256 个 patch</strong> → MLP 投影后就是 <strong>256 个图像 token</strong>。<br>
+      但真实图片往往更大。要看清细节，VLM 用 <strong>tiling（切片）</strong>：把高清图切成多块各自编码——一张高分辨率图可能产生<strong>上千个图像 token</strong>。<br>
+      → 多图 + 高分辨率会迅速撑爆上下文、推高成本。一张图常常比一整段文字还贵。
+    </div>
+    <ul>
+      <li><strong>分辨率 vs token 数的权衡：</strong>分辨率越高看得越清，但 token 越多越贵；很多 VLM 做<strong>动态分辨率</strong>（按需切片）来平衡。</li>
+      <li><strong>细节/文字识别有限：</strong>密集小字、精确读数仍可能出错——关键场景（读发票金额、合同条款）别盲信，配 <strong>OCR</strong> 兜底。</li>
+    </ul>
+  </section>
+
+  <section class="step">
+    <span class="step-label">对齐</span>
+    <h2>图和文怎么进同一个空间（CLIP 式对比学习）</h2>
+    <p class="lead">关键是<strong>图文对齐</strong>：训练时拿海量"图-文配对"，让<strong>配对的图和文向量互相靠近、不配对的推远</strong>（这就是 CLIP 的对比学习）。对齐好了，"一张猫的图"和"一只猫"这句话的向量就接近，模型才能跨模态"看图说话""按文字找图"。</p>
+    <div class="callout">这正是 <a href="../12_project_oneroof/index.html" style="color:var(--ac)">OneRoof</a> 图片搜索的底层：<a href="../31_embedding/index.html" style="color:var(--ac)">多模态嵌入</a>把图片和文字放进同一个向量空间，所以能"用一张房子图找相似房源""用文字描述找图"——和 <a href="../09_rag/index.html" style="color:var(--ac)">RAG</a> 的语义检索是同一套思路，只是扩到了图片。<strong>注意区分</strong>：CLIP 这种<strong>对比对齐的双塔</strong>擅长"图↔文检索"，但本身不会生成文字；LLaVA 这种<strong>接进 LLM</strong> 的才能"看图聊天"。两类都叫多模态，用途不同。</div>
+    <p class="note"><strong>原生多模态 vs 外挂：</strong>上面讲的"现成视觉编码器 + connector 接 LLM"是<strong>外挂式</strong>（bolt-on，省成本）。更前沿的是<strong>原生多模态</strong>——从预训练就混合图文音视频一起训（如 GPT-4o、Gemini），模态融合更深、还能做"any-to-any"（看图也能生图/出语音）。视频是"多帧图像"、音频也能编码成 token，思路一致。</p>
+  </section>
+
+  <section class="concept">
+    <h2>面试会这么问</h2>
+    <div class="interview-qa" onclick="this.classList.toggle('open')">
+      <div class="question">VLM 是怎么让 LLM "看懂"图的？</div>
+      <div class="answer"><p>三件套：<strong>视觉编码器（ViT）</strong>把图切 patch 编成向量 → <strong>connector</strong> 把这些向量对齐到 LLM 的词向量空间 → LLM 把它们当作"图像 token"和文字 token 一起做 attention。训练分阶段：先用海量图文对训 connector 做<strong>对齐</strong>，再用图文指令数据做指令微调。connector 有两种：<strong>MLP 直接投影</strong>（LLaVA，token=patch 数）和 <strong>cross-attention 重采样</strong>（Q-Former，固定 token 数、省上下文但可能丢细节）。</p></div>
+    </div>
+    <div class="interview-qa" onclick="this.classList.toggle('open')">
+      <div class="question">为什么一张图会吃掉很多 token？怎么权衡？</div>
+      <div class="answer"><p>ViT 把图切成很多 patch，每个 patch 一个图像 token（224 图按 14 切就是 256 个）；要看清细节用 <strong>tiling</strong> 切高清图，一张能到<strong>上千 token</strong>，多图更甚——常比一段文字还贵。权衡：分辨率越高看得清但越贵，用<strong>动态分辨率/重采样 connector</strong> 控 token 数；密集小字/精确读数还易错，关键场景配 <strong>OCR</strong>。</p></div>
+    </div>
+    <div class="interview-qa" onclick="this.classList.toggle('open')">
+      <div class="question">"用文字搜图、用图搜图"为什么能成立？和 LLaVA 那种有何不同？</div>
+      <div class="answer"><p>因为 <strong>CLIP 式对比学习</strong>把图和文放进<strong>同一个向量空间</strong>（配对的拉近、不配对推远），意思相近的图文向量也近，所以 query 和库里图都转向量比相似度即可——和 RAG 语义检索同理（OneRoof 图片搜索就这套）。区别：CLIP 双塔擅长<strong>图↔文检索但不生成</strong>；LLaVA 把视觉接进 LLM 才能<strong>看图聊天生成</strong>。用途不同。</p></div>
+    </div>
+    <div class="interview-qa" onclick="this.classList.toggle('open')">
+      <div class="question">外挂式多模态和原生多模态有什么区别？</div>
+      <div class="answer"><p><strong>外挂式（bolt-on）</strong>：拿现成视觉编码器 + connector 接到现成 LLM 上，只训 connector + 指令微调，成本低（LLaVA）。<strong>原生多模态</strong>：从预训练就混合图文音视频一起训（GPT-4o、Gemini），模态融合更深、能 any-to-any（看图也能生图/出语音），但训练成本高得多。视频=多帧图、音频也编码成 token，扩展思路一致。</p></div>
+    </div>
+  </section>
+
+  <section class="concept">
+    <h2>别说错的话</h2>
+    <table class="comparison">
+      <tr><th>别这么说</th><th>为什么错</th></tr>
+      <tr><td class="bad">图片直接喂进 LLM</td><td>要先经视觉编码器(ViT)切 patch + connector 对齐成图像 token。</td></tr>
+      <tr><td class="bad">一张图只占几个 token</td><td>常是几百到上千个（patch 数 + tiling），比文字更吃上下文。</td></tr>
+      <tr><td class="bad">CLIP 能看图聊天</td><td>CLIP 是对比对齐双塔、擅检索不生成；看图生成要 LLaVA 那种接进 LLM 的。</td></tr>
+      <tr><td class="bad">VLM 读图里的文字/数字一定准</td><td>密集小字、精确读数仍易错，关键场景配 OCR、别盲信。</td></tr>
+    </table>
+  </section>
+
+  <section class="sources">
+    <h2>Sources</h2>
+    <ul>
+      <li data-idx="1"><a href="https://arxiv.org/abs/2103.00020">Radford et al., "CLIP", 2021</a></li>
+      <li data-idx="2"><a href="https://arxiv.org/abs/2304.08485">Liu et al., "LLaVA", 2023</a></li>
+      <li data-idx="3"><a href="https://arxiv.org/abs/2301.12597">Li et al., "BLIP-2 / Q-Former", 2023</a></li>
+    </ul>
+  </section>
+
+  <nav class="page-nav">
+    <a href="../19_finetuning/index.html"><span class="nav-label">&larr; 上一篇</span><span class="nav-title">微调 / 对齐</span></a>
+    <a class="next" href="../21_looped_transformer/index.html"><span class="nav-label">下一篇 &rarr;</span><span class="nav-title">Looped Transformer</span></a>
+  </nav>
+
+</div>
+</body>
+</html>

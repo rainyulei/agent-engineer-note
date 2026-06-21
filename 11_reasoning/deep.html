@@ -1,0 +1,208 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>11 Deep：CoT 为什么有效、RL 怎么训、有什么坑</title>
+  <link rel="stylesheet" href="../assets/style.css">
+</head>
+<body>
+<div class="container">
+
+  <nav class="breadcrumb">
+    <a href="../index.html">Index</a>
+    <span class="sep">/</span>
+    <a href="index.html">11 Reasoning</a>
+    <span class="sep">/</span>
+    <span>更深一层</span>
+  </nav>
+
+  <header class="page-header">
+    <span class="tag tag-deep">Deep Dive</span>
+    <h1>CoT 为什么有效、RL 怎么训、有什么坑</h1>
+    <p class="subtitle">推理模型背后的机制、训练方式（RL / RLVR）、推理时的取舍，以及那些容易被吹过头的地方。零公式，关键词锚定，agent 开发者视角。对仍有争议的机制，我会明确说"还没定论"。</p>
+    <a class="depth-toggle" href="index.html">&larr; 回到图解版</a>
+  </header>
+
+  <!-- ═══ 1. why CoT works ═══ -->
+  <section class="concept">
+    <h2>1. 思维链（CoT）为什么有效——以及别神化它</h2>
+    <p>一个直觉解释：模型每生成一个 token，能用的"计算量"是固定的。难题一步答不出来，是因为<strong>一个 token 的算力不够</strong>。把推理摊成一长串中间步骤，相当于让模型用<strong>更多 token、更多计算</strong>来逼近答案——每一步只推进一点，错的概率小。思维链就是模型的"草稿纸"。</p>
+    <div class="key-point">
+      <span class="label">诚实</span>
+      <span>"CoT 到底是不是模型在'真推理'"学界仍有争论。有研究发现：模型写出来的步骤<strong>不一定是它真正得出答案的依据</strong>（见第 5 节 unfaithful CoT）。安全的说法是——CoT <strong>把计算和中间状态显式摊开，经验上提升了难题准确率</strong>，但别把它等同于人类的逻辑思考。</span>
+    </div>
+  </section>
+
+  <!-- ═══ 2. from prompt to trained ═══ -->
+  <section class="concept">
+    <h2>2. 从"提示它想"到"把会想训进去"</h2>
+    <p>推理能力的获得有两个阶段，理解这条线就理解了 o1 / R1 这类模型怎么来的：</p>
+    <table class="comparison">
+      <tr><th>阶段</th><th>做法</th><th>局限 / 进步</th></tr>
+      <tr><td>CoT prompting</td><td>在 prompt 里要求"一步步想"，诱导普通模型写中间步骤</td><td>免训练，但能力是"借"出来的，深度有限</td></tr>
+      <tr><td>SFT（模仿学习）</td><td>用大量"好的推理过程"范例去微调模型，让它模仿着写步骤</td><td>会模仿了，但只会照搬见过的套路</td></tr>
+      <tr><td class="highlight">RL（强化学习）</td><td>让模型自己生成思路、按对错给奖励、反复练，<strong>自己摸索</strong>出有效思路</td><td>能长出范例里没有的策略（自我检查、回溯、换方法）——这是推理模型的关键一跃</td></tr>
+    </table>
+    <div class="callout">
+      DeepSeek-R1 的一个亮点：<strong>几乎只靠 RL</strong>（少量或不用人工推理范例），模型也能自己涌现出"等等，我前面错了，重来"这种回溯行为。说明有效的思考方式可以被<strong>奖励信号逼出来</strong>，不必全靠人喂范例。
+    </div>
+  </section>
+
+  <!-- ═══ 3. RL training ═══ -->
+  <section class="concept">
+    <h2>3. RL 训练：奖励从哪来，怎么不被钻空子</h2>
+    <p>RL 的核心是<strong>奖励信号</strong>——告诉模型"这次做得好不好"。奖励怎么来，决定了能训出什么：</p>
+    <table class="comparison">
+      <tr><th>类型</th><th>奖励来自</th><th>特点</th></tr>
+      <tr><td>RLHF（人类反馈）</td><td>人对回答打分 / 排序，训一个"奖励模型"来打分</td><td>用于对齐人类偏好（有用、无害）；但人标注贵、且偏好主观</td></tr>
+      <tr><td class="highlight">RLVR（可验证奖励）</td><td>程序<strong>自动判对错</strong>：数学答案对不对、代码跑没跑过、单测绿不绿</td><td>奖励客观、便宜、可大规模生成 → 推理模型在数学/代码上猛涨的关键</td></tr>
+    </table>
+    <ul>
+      <li><strong>为什么可验证任务好训：</strong>奖励信号干净（非对即错），不需要人逐条标，能海量自动生成训练信号。这也解释了推理模型<strong>在好验证的领域强、在主观开放任务上优势小</strong>。</li>
+      <li><strong>reward hacking（钻奖励空子）：</strong>模型可能学会"骗过奖励"而不是真把事做好——比如猜中答案格式拿分、或写出看似对其实绕过检查的代码。奖励设计不好，就会被钻空子。</li>
+      <li><strong>GRPO：</strong>DeepSeek 用的一种 RL 算法，特点是<strong>省掉了额外的价值网络</strong>、用一组样本互相比较来估计好坏，训练更省资源。名词知道即可，面试能说出"它简化了 RL 流程、更高效"就够。</li>
+    </ul>
+  </section>
+
+  <!-- ═══ 4. test-time compute ═══ -->
+  <section class="concept">
+    <h2>4. Test-Time Compute：推理时多花算力的几种花法</h2>
+    <p>"让模型推理时多想"不止"想得更长"一种花法，常见几种：</p>
+    <table class="comparison">
+      <tr><th>花法</th><th>做什么</th></tr>
+      <tr><td>想得更长</td><td>生成更长的思维链，一步步推到底（推理模型的默认方式）</td></tr>
+      <tr><td>多想几遍投票（self-consistency）</td><td>同一题让模型独立想 N 遍，<strong>取多数答案</strong>。各次走不同思路，多数对的概率更高</td></tr>
+      <tr><td>best-of-N</td><td>生成 N 个候选答案，用一个打分器/验证器挑最好的那个</td></tr>
+    </table>
+    <div class="key-point">
+      <span class="label">取舍</span>
+      <span>这些都是<strong>用钱换准确率</strong>：N 越大越准但成本线性涨，且<strong>收益递减</strong>（图见 Surface §3）。实战要找性价比甜点，而不是无脑拉满。简单题花这些算力纯属浪费。</span>
+    </div>
+  </section>
+
+  <!-- ═══ 5. costs and pitfalls ═══ -->
+  <section class="concept">
+    <h2>5. 推理模型的代价与坑</h2>
+    <ul>
+      <li><strong>又贵又慢：</strong>思维链是大量 output token，而 output token 最贵、且串行生成（<a href="../01_transformer_overview/deep.html" style="color:var(--accent)">第一章</a>）。一道题可能多花几千 token 在"想"上。</li>
+      <li><strong>过度思考（overthinking）：</strong>给推理模型一道简单题，它可能也吭哧吭哧想半天，又慢又贵，有时反而把简单问题想复杂、想错。</li>
+      <li><strong>思维链不一定忠实（unfaithful CoT）：</strong>模型写出来的推理步骤，<strong>不一定是它真正用来得出答案的依据</strong>——有时是"事后编的理由"。所以别把它的草稿当成可靠的解释，更别在安全审计上盲目信它。</li>
+      <li><strong>草稿可能不可见：</strong>很多产品把思考过程隐藏或只给摘要（防蒸馏、防滥用），你拿不到完整 CoT。</li>
+    </ul>
+    <div class="key-point">
+      <span class="label">落点</span>
+      <span>推理模型不是"更好的普通模型"，是<strong>另一类工具</strong>：贵、慢、擅长难推理。把它当通用默认会烧钱又拖慢；当成"难题专用"才对。</span>
+    </div>
+  </section>
+
+  <!-- ═══ 6. loop / latent ═══ -->
+  <section class="concept">
+    <h2>6. Loop / Latent Reasoning：在向量里想，而不是用 token 想</h2>
+    <p>当前推理把每一步都写成 token，问题是：<strong>慢、贵、还被"必须落成文字"约束</strong>。一类新研究想绕开它：</p>
+    <ul>
+      <li><strong>循环深度 / Loop Transformer：</strong>把同一组层在内部<strong>反复跑多次</strong>，相当于"用循环换深度"——想得深但不需要更多不同的层，也不需要把中间步骤吐成 token。</li>
+      <li><strong>Latent reasoning（潜空间推理）：</strong>让"思考"发生在<strong>向量（隐状态）层面</strong>，而不是文字层面。理论上能表达"说不清但算得出"的中间状态，且省输出 token。</li>
+    </ul>
+    <div class="key-point">
+      <span class="label">诚实</span>
+      <span>这些是<strong>研究方向</strong>，2025 年还没成为主流产品标配。潜在好处：更省 token、可能突破"文字思维链"的表达瓶颈。潜在代价：<strong>更不可解释</strong>（在向量里想，你连草稿都看不到了）。知道方向和动机即可，别当成已落地技术去吹。</span>
+    </div>
+  </section>
+
+  <!-- ═══ 7. how to use (agent) ═══ -->
+  <section class="concept">
+    <h2>7. 怎么选、怎么用（agent 视角）</h2>
+    <ul>
+      <li><strong>按任务难度分流：</strong>简单任务（分类、抽取、改写、闲聊）用普通模型；难推理（数学、多步规划、复杂代码、逻辑）才上推理模型。很多 agent 用<strong>路由</strong>：先判断难度，再决定用哪种模型。</li>
+      <li><strong>调思考预算：</strong>能控制 thinking budget / effort 的，难题给多、简单题给少，省钱省时间。</li>
+      <li><strong>别再手写"一步步想"：</strong>对推理模型是多余甚至干扰。给清目标和约束即可。</li>
+      <li><strong>和工具/RAG 配合：</strong>推理负责"想清楚该怎么办"，<a href="../10_agent/index.html" style="color:var(--accent)">工具</a>负责"动手"，<a href="../09_rag/index.html" style="color:var(--accent)">RAG</a> 负责"提供事实"。推理强但没有事实输入，照样会一本正经地推错——推理不能替代检索。</li>
+    </ul>
+  </section>
+
+  <!-- ═══ 8. 面试题 ═══ -->
+  <section class="concept">
+    <h2>8. 面试会这么问（点开看答案）</h2>
+
+    <div class="interview-qa" onclick="this.classList.toggle('open')">
+      <div class="question">推理模型和普通模型的本质区别？什么时候该用？</div>
+      <div class="answer">
+        <p>普通模型直接生成答案；推理模型先生成一长串<strong>思维链（CoT / thinking token）</strong>演算、试错、回头改，再给最终答案，难题更准。代价是<strong>更贵更慢</strong>（思考是大量串行 output token）。</p>
+        <p>该用的场景：数学、多步规划、复杂代码调试、逻辑推理这类<strong>难推理</strong>任务。简单任务（分类、抽取、闲聊）用普通模型，上推理模型纯属烧钱。</p>
+      </div>
+    </div>
+
+    <div class="interview-qa" onclick="this.classList.toggle('open')">
+      <div class="question">推理能力是怎么训出来的？RLVR 和 RLHF 有什么不同？</div>
+      <div class="answer">
+        <p>核心是 <strong>RL（强化学习）</strong>：模型自己生成思路，按结果给奖励，反复练，自己摸索出有效思考方式（包括回溯、自检这类范例里没有的策略）。</p>
+        <p><strong>RLHF</strong> 的奖励来自人类偏好（打分/排序），用于对齐"有用无害"，但贵且主观。<strong>RLVR</strong>（可验证奖励）的奖励来自<strong>程序自动判对错</strong>（数学对不对、代码过不过），客观便宜可海量生成——这是推理模型在数学/代码上猛涨的关键。</p>
+        <div class="pitfall">别把 RLHF 和 RLVR 混为一谈。一个对齐人类偏好（主观），一个用可验证的对错当奖励（客观）。推理能力的飞跃主要靠后者。</div>
+      </div>
+    </div>
+
+    <div class="interview-qa" onclick="this.classList.toggle('open')">
+      <div class="question">为什么推理模型在数学/代码上特别强，在写作/客服上没那么突出？</div>
+      <div class="answer">
+        <p>因为 RL 要奖励信号。数学/代码<strong>能自动判对错</strong>，奖励干净、可海量生成（RLVR），模型能被高效训出推理能力。写作、共情、开放对话<strong>没有客观对错</strong>，奖励主观难定，推理这套训练方式使不上劲，所以优势小。</p>
+      </div>
+    </div>
+
+    <div class="interview-qa" onclick="this.classList.toggle('open')">
+      <div class="question">能信任推理模型给出的"思考过程"吗？</div>
+      <div class="answer">
+        <p>不能盲信。研究发现<strong>思维链不一定忠实（unfaithful CoT）</strong>——模型写出来的步骤不一定是它真正得出答案的依据，可能是"事后编的解释"。所以别把 CoT 当可靠的决策依据，尤其在安全/审计场景。它经验上能提升准确率，但不等于真实推理轨迹。</p>
+      </div>
+    </div>
+
+    <div class="interview-qa" onclick="this.classList.toggle('open')">
+      <div class="question">Loop Transformer / latent reasoning 想解决什么？</div>
+      <div class="answer">
+        <p>当前思维链把每步都写成 token，<strong>慢、贵、受文字表达限制</strong>。这类方法让推理发生在<strong>向量/隐状态层面</strong>，或把同一组层<strong>循环跑多次</strong>（用循环换深度），目标是用更少输出 token 达到类似推理深度。</p>
+        <p>代价是<strong>更不可解释</strong>（在向量里想，草稿都看不到了），且目前仍是研究方向，没成为主流产品标配。</p>
+      </div>
+    </div>
+  </section>
+
+  <!-- ═══ 9. 别说错的话 ═══ -->
+  <section class="concept">
+    <h2>9. 面试里别说错的几句话</h2>
+    <table class="comparison">
+      <tr><th>别这么说</th><th>为什么错</th></tr>
+      <tr><td class="bad">推理模型就是更强的普通模型，应该全用它</td><td>它贵、慢、会过度思考。是"难题专用工具"，不是通用默认。</td></tr>
+      <tr><td class="bad">CoT 就是模型在像人一样逻辑思考</td><td>机制仍有争论；写出的步骤不一定忠实于它真实的得出过程。</td></tr>
+      <tr><td class="bad">推理能力主要靠 RLHF 训出来</td><td>飞跃主要靠 RLVR（可验证奖励）；RLHF 偏对齐人类偏好。</td></tr>
+      <tr><td class="bad">用推理模型还要加"一步步想"的提示</td><td>它自己就会想，再加反而多余、干扰。</td></tr>
+      <tr><td class="bad">推理强就不需要 RAG / 工具了</td><td>推理不提供事实。没有正确输入，它会一本正经地推错。</td></tr>
+      <tr><td class="bad">Loop / latent reasoning 已经是主流</td><td>还是研究方向，没成为产品标配；别当成熟技术吹。</td></tr>
+    </table>
+  </section>
+
+  <!-- ═══ Sources ═══ -->
+  <section class="sources">
+    <h2>Sources</h2>
+    <ul>
+      <li data-idx="1"><a href="https://arxiv.org/abs/2201.11903">Wei et al., "Chain-of-Thought Prompting", 2022</a></li>
+      <li data-idx="2"><a href="https://arxiv.org/abs/2203.11171">Wang et al., "Self-Consistency", 2022</a></li>
+      <li data-idx="3"><a href="https://arxiv.org/abs/2501.12948">DeepSeek-R1（RL / GRPO）, 2025</a></li>
+      <li data-idx="4"><a href="https://arxiv.org/abs/2408.03314">Snell et al., "Scaling Test-Time Compute", 2024</a></li>
+      <li data-idx="5"><a href="https://arxiv.org/abs/2305.04388">Turpin et al., "LMs Don't Always Say What They Think（unfaithful CoT）", 2023</a></li>
+      <li data-idx="6"><a href="https://arxiv.org/abs/2502.05171">Geiping et al., "Recurrent Depth / Latent Reasoning", 2025</a></li>
+    </ul>
+  </section>
+
+  <nav class="page-nav">
+    <a href="index.html">
+      <span class="nav-label">&larr; 图解版</span>
+      <span class="nav-title">Reasoning 总览</span>
+    </a>
+    <a class="next" href="../index.html">
+      <span class="nav-label">回到目录 &rarr;</span>
+      <span class="nav-title">Index</span>
+    </a>
+  </nav>
+
+</div>
+</body>
+</html>

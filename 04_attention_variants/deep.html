@@ -1,0 +1,197 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>04 Deep：Attention 变体的数学与工程</title>
+  <link rel="stylesheet" href="../assets/style.css">
+</head>
+<body>
+<div class="container">
+
+  <nav class="breadcrumb">
+    <a href="../index.html">Index</a>
+    <span class="sep">/</span>
+    <a href="index.html">04 Attention 变体</a>
+    <span class="sep">/</span>
+    <span>更深一层</span>
+  </nav>
+
+  <header class="page-header">
+    <span class="tag tag-deep">Deep Dive</span>
+    <h1>Attention 变体：KV Cache 公式 / MLA 数学 / Sliding Window</h1>
+    <p class="subtitle">Surface 讲了 MHA→MQA→GQA→MLA 的定性对比和直觉。这一页给<strong>精确的显存公式与真实模型计算、MLA 的低秩投影数学、训练转换策略、推理工程影响、Sliding Window 混合模式</strong>。</p>
+    <a class="depth-toggle" href="index.html">&larr; 回到图解版</a>
+  </header>
+
+  <!-- ═══ 1. KV Cache 精确公式 ═══ -->
+  <section class="concept">
+    <h2>1. MHA/MQA/GQA 的 KV Cache 显存公式</h2>
+    <p>统一公式：</p>
+    <div class="math">KV_bytes = 2 × L × n_kv × d_h × S × b × sizeof(dtype)</div>
+    <p>其中：L=层数, n_kv=KV 头数, d_h=每头维度, S=序列长度, b=batch size, 2 代表 K 和 V 各一份。</p>
+
+    <table class="comparison">
+      <tr><th>模型</th><th>L</th><th>n_kv</th><th>d_h</th><th>方案</th><th>32K×1×FP16</th><th>128K×1×FP16</th></tr>
+      <tr><td>Llama-2-70B</td><td>80</td><td>8</td><td>128</td><td>GQA-8</td><td class="highlight">10.7 GB</td><td>42.9 GB</td></tr>
+      <tr><td>假设 MHA (64 heads)</td><td>80</td><td>64</td><td>128</td><td>MHA</td><td class="bad">85.9 GB</td><td>343.6 GB</td></tr>
+      <tr><td>Llama-3-70B</td><td>80</td><td>8</td><td>128</td><td>GQA-8</td><td class="highlight">10.7 GB</td><td>42.9 GB</td></tr>
+      <tr><td>Llama-3-405B</td><td>126</td><td>8</td><td>128</td><td>GQA-8</td><td>16.9 GB</td><td>67.5 GB</td></tr>
+      <tr><td>DeepSeek-V3 (MLA)</td><td>61</td><td>—</td><td>—</td><td>MLA (d_c=512)</td><td class="highlight">~4.0 GB</td><td>~16.0 GB</td></tr>
+    </table>
+
+    <div class="math">Llama-2-70B GQA: 2 × 80 × 8 × 128 × 32768 × 2 = 10,737,418,240 bytes ≈ 10.7 GB</div>
+    <div class="math">假设 MHA (n_kv=64): 2 × 80 × 64 × 128 × 32768 × 2 ≈ 85.9 GB（8× GQA）</div>
+
+    <div class="callout">GQA-8 意味着 64 个 query head 分 8 组，每组共享 1 份 KV，KV head 数从 64 降到 8，cache 直接缩 8×。这是为什么 Llama-2/3 能在单卡 80GB 上跑 32K 的关键。</div>
+  </section>
+
+  <!-- ═══ 2. MLA 数学 ═══ -->
+  <section class="concept">
+    <h2>2. MLA 数学原理</h2>
+    <p>MLA 不共享 KV head，而是对每个 token 的 KV 做低秩压缩后缓存：</p>
+
+    <div class="math">c_t = W_DC · x_t ∈ ℝ^{d_c}  （压缩：d_model → d_c，d_c ≪ d_model）</div>
+    <div class="math">K_t^{nope} = W_UK · c_t ∈ ℝ^{n_h × d_h}  （解压还原 K）</div>
+    <div class="math">V_t = W_UV · c_t ∈ ℝ^{n_h × d_h}  （解压还原 V）</div>
+
+    <p><strong>RoPE 解耦</strong>：RoPE 要求对 K 做位置旋转，但 c_t 是压缩态无法直接旋转。解法——把 K 拆成两部分拼接：</p>
+    <div class="math">K_t = [RoPE(W_KR · x_t); W_UK · c_t] = [K_t^{rope}; K_t^{nope}]</div>
+    <p>K_t^{rope} ∈ ℝ^{d_rope} 专门承载位置旋转（很小，如 64 维），K_t^{nope} 从 latent 解压得来不需要位置。</p>
+
+    <p><strong>DeepSeek-V2/V3 具体参数：</strong></p>
+    <table class="comparison">
+      <tr><th>参数</th><th>DeepSeek-V2</th><th>DeepSeek-V3</th></tr>
+      <tr><td>d_model</td><td>5120</td><td>7168</td></tr>
+      <tr><td>d_c (latent 维度)</td><td>512</td><td>512</td></tr>
+      <tr><td>d_rope</td><td>64</td><td>64</td></tr>
+      <tr><td>n_h (query heads)</td><td>128</td><td>128</td></tr>
+      <tr><td>压缩比 (d_c / (n_h×d_h×2))</td><td class="highlight">~1/15</td><td class="highlight">~1/14</td></tr>
+      <tr><td>每 token 缓存</td><td>d_c + d_rope = 576 floats</td><td>576 floats</td></tr>
+    </table>
+
+    <div class="callout">MLA 缓存的是 c_t (512维) + K_rope (64维) = 576 维，而非完整的 K+V (128 heads × 128 dim × 2 = 32768 维)。压缩约 57×，考虑 RoPE 部分实际约 14-15×。推理时对 c_t 做解压是一次矩阵乘，可以被 attention 计算吸收（"absorbed attention"），不增加额外 kernel launch。</div>
+  </section>
+
+  <!-- ═══ 3. 训练与转换 ═══ -->
+  <section class="concept">
+    <h2>3. GQA/MLA 的训练与转换策略</h2>
+
+    <table class="comparison">
+      <tr><th>转换</th><th>方法</th><th>代价</th><th>质量</th></tr>
+      <tr><td>MHA → GQA</td><td>Mean-pooling：组内 KV head 权重取平均初始化</td><td>原训练量 5-10% 的 uptrain</td><td class="highlight">接近原始 MHA</td></tr>
+      <tr><td>MHA → MQA</td><td>取所有 KV head 的平均作为唯一 head</td><td>需更多 uptrain（20%+）</td><td class="bad">有可见下降</td></tr>
+      <tr><td>任意 → MLA</td><td>需从头训练或大规模蒸馏</td><td class="bad">全量训练</td><td class="highlight">持平或更好</td></tr>
+      <tr><td>GQA 组数调整</td><td>拆分/合并已有组的权重</td><td>少量 uptrain</td><td>取决于方向</td></tr>
+    </table>
+
+    <p><strong>GQA uptrain 细节（Ainslie et al. 2023）</strong>：从已训好的 MHA checkpoint 出发，把每组 query head 对应的多个 KV head 权重取均值作为该组的初始 KV 权重，然后继续训练原数据量的 5-10%。结论：8 组 GQA 在 uptrain 后 quality 追平 MHA，速度接近 MQA。</p>
+
+    <p><strong>MLA 不能从已有模型转换</strong>：压缩矩阵 W_DC、解压矩阵 W_UK/W_UV 是新增参数，需要从头学。DeepSeek 选择从头预训练。但可以用 MHA/GQA 模型做 teacher 蒸馏 MLA student。</p>
+  </section>
+
+  <!-- ═══ 4. 推理工程影响 ═══ -->
+  <section class="concept">
+    <h2>4. Inference 工程影响</h2>
+
+    <table class="comparison">
+      <tr><th>维度</th><th>MHA</th><th>GQA</th><th>MLA</th></tr>
+      <tr><td>vLLM PagedAttention</td><td>每 block 存全部 KV heads</td><td>每 block 只存 n_kv heads，块更小</td><td>每 block 存 latent+rope，块最小</td></tr>
+      <tr><td>batch 容量 (固定显存)</td><td>基准 1×</td><td class="highlight">~8× (n_q/n_kv)</td><td class="highlight">~14-15×</td></tr>
+      <tr><td>Prefill 特性</td><td>算力密集，KV 方案影响小</td><td>同 MHA</td><td>额外压缩矩阵乘，略多 FLOP</td></tr>
+      <tr><td>Decode 特性</td><td>带宽密集，KV 大→慢</td><td class="highlight">带宽降 ~8×</td><td class="highlight">带宽降 ~14×</td></tr>
+      <tr><td>Tensor Parallelism</td><td>KV heads 按 GPU 均分</td><td>n_kv 须整除 TP 数</td><td>latent 可全复制（小），解压并行</td></tr>
+    </table>
+
+    <p><strong>吞吐量实测参考</strong>（同硬件同模型规模）：</p>
+    <ul>
+      <li>GQA-8 vs MHA：decode throughput 提升 ~5-8×（batch 打满时）。</li>
+      <li>MLA vs GQA-8：decode throughput 再提升 ~40-80%（取决于序列长度）。</li>
+      <li>长序列（128K+）差距更大——KV cache 是瓶颈中的瓶颈。</li>
+    </ul>
+
+    <div class="callout">MLA 的 "absorbed attention" 技巧：inference 时把 W_UK 吸收进 W_Q，直接用 Q 和 c_t 做 attention（不显式解压 K），减少中间张量。这让 MLA 在 decode 阶段的实际 kernel 效率接近 MQA。</div>
+  </section>
+
+  <!-- ═══ 5. Sliding Window ═══ -->
+  <section class="concept">
+    <h2>5. Sliding Window Attention & 混合模式</h2>
+    <p>Mistral-7B 引入的思路：部分层只看最近 W 个 token（局部 attention），部分层做全局 attention。</p>
+
+    <table class="comparison">
+      <tr><th>方案</th><th>KV Cache</th><th>能力</th></tr>
+      <tr><td>全局 GQA（所有层）</td><td>L × n_kv × d_h × S</td><td>任意距离依赖</td></tr>
+      <tr><td>纯 Sliding Window</td><td class="highlight">L × n_kv × d_h × W（W≪S）</td><td class="bad">超出窗口的信息丢失</td></tr>
+      <tr><td class="highlight">混合（Mistral 做法）</td><td>局部层缓存 W + 全局层缓存 S</td><td class="highlight">近处精细+远处全局</td></tr>
+    </table>
+
+    <p><strong>Mistral-7B 具体配置</strong>：window_size=4096, 每 4 层有 1 层全局 attention（interleaved）。效果：KV cache 降约 ~75% 而 perplexity 几乎不降。</p>
+
+    <p><strong>信息如何跨越窗口传播</strong>：虽然单层只看 W 个 token，但经过多层堆叠，信息可以"接力"传播。第 1 层把 token 0-4096 的信息编进 token 4096 的 hidden state，第 2 层再把这个 hidden state 传给 token 4097-8192——类似 CNN 的感受野扩大。全局层则补上直接长距离依赖。</p>
+
+    <p><strong>与其他稀疏 attention 对比：</strong></p>
+    <table class="comparison">
+      <tr><th>方法</th><th>稀疏方式</th><th>KV 节省</th><th>适用</th></tr>
+      <tr><td>Sliding Window</td><td>固定局部窗口</td><td>高（O(W) per layer）</td><td>生产主流</td></tr>
+      <tr><td>Longformer</td><td>局部 + 全局 token</td><td>中等</td><td>encoder 长文档</td></tr>
+      <tr><td>BigBird</td><td>局部 + 全局 + 随机</td><td>中等</td><td>encoder 任务</td></tr>
+      <tr><td>H2O / StreamingLLM</td><td>动态 eviction（保 sink + recent）</td><td>高</td><td>极长生成</td></tr>
+    </table>
+  </section>
+
+  <!-- ═══ 6. 面试深追问 ═══ -->
+  <section class="concept">
+    <h2>6. 面试深追问</h2>
+    <div class="interview-qa" onclick="this.classList.toggle('open')">
+      <div class="question">算一下 Llama-3-70B 在 128K 上下文时 KV Cache 需要多少显存？</div>
+      <div class="answer"><p>Llama-3-70B：80 层, GQA-8 (n_kv=8), d_h=128, FP16。<br>KV = 2 × 80 × 8 × 128 × 131072 × 2 = <strong>42.9 GB</strong>。<br>模型权重（FP16）约 140 GB。总共需要 ~183 GB，至少 3 张 H100-80GB。如果用 FP8 KV cache（常见优化），cache 降到 ~21.5 GB，2 张 H100 可能塞下。这是 KV 量化（见 06 章）的核心收益。</p></div>
+    </div>
+    <div class="interview-qa" onclick="this.classList.toggle('open')">
+      <div class="question">MLA 的 latent 维度怎么选？选太小会怎样？</div>
+      <div class="answer"><p>d_c 是信息瓶颈——太小会丢失高频细节，attention 质量下降（类似 PCA 降维丢方差）。DeepSeek-V2/V3 选 d_c=512，相对于 d_model=5120/7168 约 1/10~1/14。实验表明 d_c 降到 256 以下 perplexity 开始明显上升。选择依据：低秩近似的有效秩——如果 KV 矩阵本身就是低秩的（大模型通常如此），压缩损失就小。可以对训好的 MHA 模型做 SVD 分析 KV 矩阵的有效秩来指导 d_c 选择。</p></div>
+    </div>
+    <div class="interview-qa" onclick="this.classList.toggle('open')">
+      <div class="question">GQA 的 KV head 数目怎么选？有没有理论指导？</div>
+      <div class="answer"><p>没有严格理论最优，是<strong>经验 + ablation</strong>。经验规则：n_kv 通常取 n_q 的 1/4~1/8（Llama 系取 1/8=8 heads）。考虑因素：① KV head 数须整除 TP GPU 数（8 头整除 1/2/4/8 GPU）；② 太少（接近 MQA）多头分工退化、质量下降；③ 太多则 cache 省不够。Ainslie et al. 实验：GQA-8 追平 MHA，GQA-4 有微降，GQA-1(=MQA) 明显降。实践中 8 是甜点。</p></div>
+    </div>
+    <div class="interview-qa" onclick="this.classList.toggle('open')">
+      <div class="question">如果要在已训好的 MHA 模型上加 GQA，怎么最小代价实现？</div>
+      <div class="answer"><p>Ainslie et al. 2023 的 <strong>uptrain</strong> 方法：把每组内的 KV head 权重取<strong>均值</strong>初始化合并后的 KV head，然后继续训练原数据量的 <strong>5-10%</strong>。这比从头训（100%）省 10-20×。关键：mean-pooling 初始化比随机初始化好很多（保留了已学的表示）。也有团队用 LoRA 只训 KV 投影矩阵来降成本。但如果要同时改 head 维度，代价更高。</p></div>
+    </div>
+    <div class="interview-qa" onclick="this.classList.toggle('open')">
+      <div class="question">Sliding window attention 在哪些层用、哪些层不用？为什么？</div>
+      <div class="answer"><p>Mistral 做法：大部分层用 sliding window（每 4 层里 3 层），少量层用全局 attention（每 4 层 1 层）。<strong>低层</strong>倾向局部（语法、短语级特征是近距离的），<strong>高层</strong>需要更多全局（语义、长距离推理）。但 Mistral 采用的是均匀 interleave 而非严格按深度分，因为信息需要多层接力传播。实验发现全局层太少（<25%）长距离任务明显掉，太多则 cache 省不够。25-50% 全局层是实践甜点。</p></div>
+    </div>
+  </section>
+
+  <!-- ═══ 7. 别说错 ═══ -->
+  <section class="concept">
+    <h2>7. 别说错的话（Deep 级）</h2>
+    <table class="comparison">
+      <tr><th>别这么说</th><th>为什么错</th></tr>
+      <tr><td class="bad">MLA 的 latent 可以无限压缩</td><td>d_c 太小丢有效信息，perplexity 上升；需要匹配 KV 矩阵的有效秩。</td></tr>
+      <tr><td class="bad">GQA uptrain 需要全量重训</td><td>mean-pooling 初始化 + 5-10% 数据续训即可追平 MHA 质量。</td></tr>
+      <tr><td class="bad">Sliding window 层不能利用远处信息</td><td>多层堆叠后感受野扩大，信息可接力传播；全局层补上直接长距离。</td></tr>
+      <tr><td class="bad">MLA 推理时要显式解压 K/V 再算 attention</td><td>"Absorbed attention" 把解压矩阵吸收进 Q 投影，直接用 Q 和 latent 交互，无需显式解压。</td></tr>
+    </table>
+  </section>
+
+  <!-- ═══ 8. Sources ═══ -->
+  <section class="sources">
+    <h2>Sources</h2>
+    <ul>
+      <li data-idx="1"><a href="https://arxiv.org/abs/2305.13245">Ainslie et al., "GQA: Training Generalized Multi-Query Transformer", 2023</a></li>
+      <li data-idx="2"><a href="https://arxiv.org/abs/1911.02150">Shazeer, "Fast Transformer Decoding: One Write-Head is All You Need (MQA)", 2019</a></li>
+      <li data-idx="3"><a href="https://arxiv.org/abs/2412.19437">DeepSeek-V3 Technical Report (MLA details), 2024</a></li>
+      <li data-idx="4"><a href="https://arxiv.org/abs/2310.06825">Jiang et al., "Mistral 7B (Sliding Window Attention)", 2023</a></li>
+    </ul>
+  </section>
+
+  <nav class="page-nav">
+    <a href="index.html"><span class="nav-label">&larr; 回到图解版</span><span class="nav-title">Attention 变体</span></a>
+    <a class="next" href="../05_flash_attention/deep.html"><span class="nav-label">下一篇 Deep &rarr;</span><span class="nav-title">FlashAttention 深入</span></a>
+  </nav>
+
+</div>
+</body>
+</html>

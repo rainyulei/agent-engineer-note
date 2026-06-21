@@ -1,0 +1,206 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Deep：加密交易所 Lead Agent（RL 实现 / MAS 协议 / 认知架构 / 框架决策）</title>
+  <link rel="stylesheet" href="../assets/style.css">
+</head>
+<body>
+<div class="container">
+
+  <nav class="breadcrumb">
+    <a href="../index.html">Index</a>
+    <span class="sep">/</span>
+    <a href="index.html">47 加密交易所 Lead Agent 岗</a>
+    <span class="sep">/</span>
+    <span>Deep</span>
+  </nav>
+
+  <header class="page-header">
+    <span class="tag tag-deep">Deep</span>
+    <h1>Lead Agent 岗 Deep：RL 实现 / MAS 通信 / BDI / 框架选型</h1>
+    <p class="subtitle">Surface 章给了五个缺口的概念锚定。本页往下挖：PPO 交易实现细节、offline RL（CQL/Decision Transformer）、MAS 通信协议对比、BDI 认知模型、框架选型决策树、加密领域 agent 工程模式（MEV/套利/反欺诈/合规）。</p>
+    <a class="depth-toggle" href="index.html">&larr; 返回 Surface</a>
+  </header>
+
+  <!-- §1 RL for Trading -->
+  <section class="step">
+    <span class="step-label">§1 RL 交易实现</span>
+    <h2>PPO 组合管理 + Reward Shaping + Offline RL</h2>
+
+    <div class="math">
+      <strong>PPO Clip 目标（核心公式）</strong><br>
+      L<sup>CLIP</sup>(θ) = E_t[ min( r_t(θ) A_t, clip(r_t(θ), 1-ε, 1+ε) A_t ) ]<br>
+      r_t(θ) = π_θ(a_t|s_t) / π_old(a_t|s_t)，ε 常取 0.2<br>
+      A_t = advantage = R_t - V(s_t)（GAE 估计）
+    </div>
+
+    <div class="worked">
+      <h4>交易环境的 MDP 定义</h4>
+      <strong>State</strong>：过去 N 根 K 线(OHLCV) + 当前持仓比例 + 已实现 PnL + 波动率指标 + 订单簿快照<br>
+      <strong>Action</strong>（连续）：各资产目标仓位比例 w ∈ [0,1]^K，sum=1（含现金）<br>
+      <strong>Reward</strong>（关键）：不能只用 PnL，否则学成高杠杆赌博
+    </div>
+
+    <div class="math">
+      <strong>Reward Shaping（风险调整）</strong><br>
+      r_t = log(portfolio_t / portfolio_{t-1})<br>
+      &nbsp;&nbsp;&nbsp;&nbsp;- λ_dd * max(0, drawdown_t - threshold)<br>
+      &nbsp;&nbsp;&nbsp;&nbsp;- λ_vol * (realized_vol_t - target_vol)<br>
+      &nbsp;&nbsp;&nbsp;&nbsp;- λ_cost * transaction_cost_t<br>
+      最终优化的是 Sharpe = E[r] / std(r)，惩罚项防止极端策略
+    </div>
+
+    <p class="q">Offline RL：不在线试错怎么学？</p>
+    <div class="worked">
+      <h4>CQL vs Decision Transformer</h4>
+      <strong>Conservative Q-Learning (CQL)</strong>：在标准 Q-learning 上加一个正则项，<strong>惩罚 OOD（out-of-distribution）动作的 Q 值</strong>——让 agent 不会对没见过的动作盲目乐观。适合离散动作（买/卖/持有）。<br>
+      <strong>Decision Transformer</strong>：把 RL 问题重新表述为序列建模——输入 (R_target, s_1, a_1, ..., s_t)，用 Transformer 自回归预测 a_t。给定高 return 的 conditioning，生成高收益轨迹。优势：不需要 Bellman 更新、天然利用 Transformer 架构、能做 few-shot conditioning。<br>
+      <strong>Sim-to-Real 迁移</strong>：模拟器训练 → 历史回测验证 → 小资金灰度 → 全量。每阶段都要检测 distribution shift（比较在线分布 vs 训练分布的 KL 散度，超阈值触发重训或回退）。
+    </div>
+  </section>
+
+  <!-- §2 MAS Communication -->
+  <section class="step">
+    <span class="step-label">§2 MAS 通信协议</span>
+    <h2>Blackboard / Message-Passing / Shared Memory + 协调机制</h2>
+
+    <table class="comparison">
+      <tr><th>协议</th><th>机制</th><th>适合场景</th><th>缺点</th></tr>
+      <tr><td><strong>Blackboard</strong></td><td>共享知识板，agent 读写板上信息，触发条件响应</td><td>异步协作、知识增量融合（如风控信号聚合）</td><td>竞争写入、一致性难保证</td></tr>
+      <tr><td><strong>Message-Passing</strong></td><td>点对点/广播消息，schema 化协议</td><td>orchestrator-worker、pipeline、事件驱动</td><td>消息量大时需限流、易死锁</td></tr>
+      <tr><td><strong>Shared Memory</strong></td><td>共享状态对象（如 Redis hash），agent 原子读写</td><td>需要强一致的实时状态（仓位/风控状态）</td><td>耦合高、需分布式锁</td></tr>
+    </table>
+
+    <div class="worked">
+      <h4>协调机制：生产中怎么选</h4>
+      <strong>Contract Net Protocol</strong>：orchestrator 发标 → worker 竞标 → 选最优执行者。适合动态负载分配（如将分析任务分配给空闲 agent）。<br>
+      <strong>Auction（拍卖）</strong>：多 agent 对资源竞拍（如 GPU 推理槽位分配），用于优先级调度。<br>
+      <strong>Consensus（共识）</strong>：多 agent 投票/加权决策。适合高风险判定（反欺诈多视角确认）。实现：majority vote / confidence-weighted / 仲裁 agent 有最终决定权。<br>
+      <strong>Emergent Behavior 控制</strong>：MAS 中 agent 交互可能产生计划外的涌现行为（如互相推高出价）。控制手段：① 限制每轮动作范围；② invariant checker 持续检测违反约束；③ 全局 supervisor 在涌现偏离时强制重置。
+    </div>
+  </section>
+
+  <!-- §3 Cognitive Architecture -->
+  <section class="step">
+    <span class="step-label">§3 认知架构 BDI</span>
+    <h2>SOAR → BDI → CoALA：LLM Agent 的认知骨架</h2>
+
+    <div class="worked">
+      <h4>BDI 模型（Belief-Desire-Intention）</h4>
+      <strong>Belief</strong>：agent 对世界的当前认知（市场状态、用户意图、系统状态）——对应 context + memory retrieval。<br>
+      <strong>Desire</strong>：可能的目标集合（"最大化收益"、"控制回撤"、"满足合规"）——对应 goal library。<br>
+      <strong>Intention</strong>：当前承诺执行的计划（从 Desire 中选定并分解为具体步骤）——对应 active plan + execution。<br>
+      决策循环：Perceive → Update Beliefs → Generate Options (Desires) → Filter (选 Intention) → Execute → Monitor<br>
+      <strong>映射到 LLM agent</strong>：Belief=上下文+记忆检索结果；Desire=system prompt 中的目标描述+约束；Intention=当前 plan（ReAct/Plan-and-Execute 输出）；Monitor=反思/self-check 步骤。
+    </div>
+
+    <div class="worked">
+      <h4>Goal Decomposition Tree + Metacognition</h4>
+      <strong>目标分解树</strong>：顶层目标 → AND/OR 子目标 → 叶子动作。AND=全部完成才算达成；OR=任一完成即可。例：<br>
+      "执行套利" → AND["发现价差"(已达成), "验证流动性"(进行中), "限风险执行"(待定)]<br>
+      <strong>元认知（Metacognition）</strong>：agent 监控自己的推理质量——"我有多确信？""我是否在循环？""我是否偏离目标？"<br>
+      实现：每 N 步插入一个 self-monitoring prompt："回顾过去 3 步：(1)是否更接近目标？(2)有无重复动作？(3)置信度？若置信度<阈值或检测到循环 → 升级/换策略/报人工"。这就是 SOAR 中"impasse detection + learning"的 LLM 版。
+    </div>
+  </section>
+
+  <!-- §4 Framework Decision Tree -->
+  <section class="step">
+    <span class="step-label">§4 框架选型决策树</span>
+    <h2>LangGraph vs CrewAI vs AutoGen：深度对比</h2>
+
+    <table class="comparison">
+      <tr><th>维度</th><th>LangGraph</th><th>CrewAI</th><th>AutoGen</th></tr>
+      <tr><td><strong>抽象模型</strong></td><td>显式有向图/状态机</td><td>角色 + 任务 + 流程</td><td>对话式多 agent</td></tr>
+      <tr><td><strong>控制力</strong></td><td>最高：每条边/每个节点可控</td><td>中：task 级编排</td><td>低：对话驱动，不确定性高</td></tr>
+      <tr><td><strong>可审计性</strong></td><td>强：状态转移可追踪</td><td>中：task 日志</td><td>弱：对话轮次难审计</td></tr>
+      <tr><td><strong>适合</strong></td><td>生产级、合规要求高、复杂流程</td><td>固定角色协作、中等复杂度</td><td>研究/探索、开放式任务</td></tr>
+      <tr><td><strong>Lock-in 风险</strong></td><td>中（依赖 LangChain 生态）</td><td>低（轻量，可替换）</td><td>低（微软维护，开源）</td></tr>
+      <tr><td><strong>迁移成本</strong></td><td>高（图定义与业务耦合）</td><td>中（角色定义可移植）</td><td>低（对话模式通用）</td></tr>
+    </table>
+
+    <div class="worked">
+      <h4>决策树（一句话选型）</h4>
+      需要合规审计 + 复杂分支 + 生产稳定？→ <strong>LangGraph</strong><br>
+      固定角色团队协作 + 中等复杂度 + 快速交付？→ <strong>CrewAI</strong><br>
+      开放式探索 + 研究原型 + 对话自然？→ <strong>AutoGen</strong><br>
+      给非技术团队用 + 可视化需求？→ <strong>Dify / Coze</strong><br>
+      <strong>加密交易所 Lead 岗的答案</strong>：核心生产系统用 LangGraph（可控可审计），观测层接 Langfuse，内部快速原型用 Dify/CrewAI，AutoGen 做 R&D 实验。
+    </div>
+  </section>
+
+  <!-- §5 Crypto-specific patterns -->
+  <section class="step">
+    <span class="step-label">§5 加密领域 Agent 模式</span>
+    <h2>MEV / 跨交易所套利 / 链上反欺诈 / 合规 Agent</h2>
+
+    <div class="worked">
+      <h4>MEV-Aware Execution Agent</h4>
+      <strong>问题</strong>：链上交易可被 MEV searcher 前置（frontrun）或夹击（sandwich）。<br>
+      <strong>Agent 策略</strong>：① 交易拆分（chunk）降低单笔可观察性；② 使用 private mempool（Flashbots Protect / MEV Blocker）绕过公开 mempool；③ 动态 gas 策略——监控 base fee + priority fee，选低竞争时段提交；④ 滑点保护——预执行模拟（eth_call）验证实际执行价格在阈值内，否则放弃。<br>
+      <strong>工程</strong>：execution agent 接收信号 → 查询链上状态 → 选择路由（DEX aggregator / private pool）→ 模拟 → 签名提交 → 监控 receipt → 失败重试或升级。
+    </div>
+
+    <div class="worked">
+      <h4>Cross-Exchange Arbitrage Agent</h4>
+      <strong>架构</strong>：Price Monitor (WebSocket 订阅多交易所) → Opportunity Detector (价差 > 阈值 + 手续费 + 滑点) → Risk Check (仓位/限额/流动性) → Executor (原子执行双边)。<br>
+      <strong>关键约束</strong>：① 延迟——CEX API 延迟 1-5ms，DEX 延迟受区块时间约束（12s ETH），混合套利需预先在两端备仓；② 库存风险——执行一端成功另一端失败（partial fill），需要自动对冲或限最大敞口；③ 收敛速度——好的套利机会存活时间极短，agent 决策必须在 <50ms 内完成，LLM 只做离线策略调整，实时路径用确定性代码。
+    </div>
+
+    <div class="worked">
+      <h4>On-Chain Anomaly Detection（反欺诈）</h4>
+      <strong>信号层</strong>：① 地址画像（新地址 + 大额转入 + 即刻操作 = 高风险）；② 交易图谱（环形转账/快速分散/Mixer 接触）；③ 行为序列异常（正常用户低频操作，盗号后高频提币）。<br>
+      <strong>LLM 角色</strong>：不做实时判定（太慢），而是：① 将规则引擎标记的可疑案例<strong>串成可读叙事</strong>给风控员；② 多信号<strong>关联推理</strong>（"地址 A 2 小时前从 Mixer 收款 → 马上分散到 5 个新地址 → 其中 3 个同时开始做同方向交易 = 疑似操纵"）；③ 解释判定理由（合规审计用）。<br>
+      <strong>架构</strong>：Streaming pipeline (Kafka) → Rule Engine (实时标记) → LLM Agent (离线关联+叙事) → Human Review Dashboard → Decision + Audit Log。
+    </div>
+
+    <div class="worked">
+      <h4>Compliance Agent（Travel Rule / KYT）</h4>
+      <strong>Travel Rule</strong>（FATF）：虚拟资产转移超阈值（$1000 在多数司法管辖区）必须传递发送方/接收方身份信息。Agent 角色：① 自动判断转账是否触发 Travel Rule；② 通过 TRISA/OpenVASP 协议与对手方交换信息；③ 信息不全时阻止转账并通知用户补充。<br>
+      <strong>KYT (Know Your Transaction)</strong>：持续监控链上资金来源。Agent 调用 Chainalysis/Elliptic API 查地址风险分 → 高风险自动冻结 + 上报 → 生成 SAR（可疑活动报告）草稿供合规官审核。<br>
+      <strong>关键设计</strong>：合规 agent 拥有<strong>阻断权</strong>（可以 block 交易），所以必须：高可用（不能因为合规 agent 挂了就所有交易暂停）、有 fallback（降级到规则引擎）、所有决策带理由和 trace。
+    </div>
+  </section>
+
+  <!-- §6 Interview Q&A -->
+  <section class="concept">
+    <h2>Lead 级系统设计题</h2>
+    <div class="interview-qa" onclick="this.classList.toggle('open')">
+      <div class="question">设计一个多 Agent 交易台：信号、风控、执行、监控怎么分工？通信怎么做？</div>
+      <div class="answer"><p><strong>四角色</strong>：① Signal Agent（RL/量化模型出买卖信号，连续值）→ ② Risk Agent（检查仓位限额/回撤/相关性，一票否决权）→ ③ Execution Agent（拆单/MEV 保护/选路由/提交）→ ④ Monitor Agent（P&L/滑点/异常检测，触发熔断）。<strong>通信</strong>：Message-Passing + Shared Memory 混合——Signal→Risk→Execution 走异步消息（schema 化 JSON）；仓位/P&L 状态用 Redis shared memory（所有 agent 原子读写）；Monitor 订阅所有消息流做旁路监控。<strong>协调</strong>：Risk agent 有 veto power；Execution 失败时 retry + escalation to human；全链路 trace 接 Langfuse。<strong>终止</strong>：单日亏损超阈值 → Monitor 触发全局 circuit breaker → 人工接管。</p></div>
+    </div>
+    <div class="interview-qa" onclick="this.classList.toggle('open')">
+      <div class="question">设计一个反欺诈 MAS：从实时检测到人工审核的完整链路。</div>
+      <div class="answer"><p><strong>Pipeline</strong>：① Stream Processor（Kafka + Flink，实时特征计算 <5ms）→ ② Rule Engine Agent（已知模式匹配，高置信直接拦截）→ ③ ML Scorer Agent（GNN/序列模型打风险分，中等置信标记）→ ④ LLM Narrative Agent（将标记案例串成可读叙事 + 关联分析）→ ⑤ Human Review Agent（呈现叙事+证据+建议操作，合规官决策）→ ⑥ Action Agent（执行冻结/解冻/上报 SAR）。<strong>通信</strong>：①②③ 用 message-passing（Kafka topic）；③④ 之间用 blackboard（案例板，LLM 异步消费）；④⑤ 用 structured message（包含置信度+证据链+建议）。<strong>合规</strong>：所有决策节点写 audit log（不可变）；判定理由可追溯；误杀有快速解除通道。<strong>KPI</strong>：欺诈召回 >95%，误杀率 <0.1%，人工审核时间 <15min/case。</p></div>
+    </div>
+    <div class="interview-qa" onclick="this.classList.toggle('open')">
+      <div class="question">Offline RL 训练交易策略，怎么避免过拟合历史？怎么判断何时该重训？</div>
+      <div class="answer"><p><strong>防过拟合</strong>：① CQL 的保守惩罚天然限制 OOD 动作；② 数据增强（加噪声/随机 dropout K 线/扰动价格）；③ Walk-forward validation（不用固定 train/test split，用滚动窗口，模拟真实的"只用过去数据训练、未来数据测试"）；④ 多市场多币种联合训练（增加 diversity）。<strong>重训信号</strong>：① 在线 KL(π_deployed || π_optimal) 漂移超阈值；② 最近 N 天 Sharpe 低于回测时的某分位数；③ 特征分布 drift 检测（PSI/KS 检验）；④ 最大回撤超过训练时期的历史最大回撤。触发重训时灰度切换：新策略小仓位并行跑 → 指标达标后逐步替换旧策略。</p></div>
+    </div>
+    <div class="interview-qa" onclick="this.classList.toggle('open')">
+      <div class="question">BDI 认知架构怎么应用到加密交易 agent？举一个具体例子。</div>
+      <div class="answer"><p><strong>例：做市 Agent</strong>。Belief：当前 bid-ask spread 2.5bps，波动率上升中，库存偏多（长仓）。Desire：{"维持 spread 利润", "控制库存风险", "满足最小报价义务"}。Filter（优先级）：库存风险 > spread 利润（当前库存偏高，优先去库存）。Intention：选择执行"偏移报价"策略（ask 降低引导成交，减少多头仓位）。Execute：调整报价参数 → 提交到交易所 → Monitor 执行结果。Metacognition：每 60s 检查——"库存是否在减少？spread 收入是否可接受？是否需要切换到对冲策略？"。若连续 3 个周期库存未减 → 升级 Intention 为"主动市价平仓部分仓位"。</p></div>
+    </div>
+  </section>
+
+  <section class="sources">
+    <h2>延伸阅读</h2>
+    <ul>
+      <li>Schulman et al. — PPO: Proximal Policy Optimization Algorithms (2017)</li>
+      <li>Kumar et al. — Conservative Q-Learning for Offline RL (NeurIPS 2020)</li>
+      <li>Chen et al. — Decision Transformer (NeurIPS 2021)</li>
+      <li>Sumers et al. — Cognitive Architectures for Language Agents (CoALA, 2023)</li>
+      <li>Rao & Georgeff — BDI Agents: From Theory to Practice (ICMAS 1995)</li>
+      <li>FATF — Updated Guidance for Virtual Assets and VASPs (Travel Rule)</li>
+    </ul>
+  </section>
+
+  <nav class="page-nav">
+    <a href="index.html"><span class="nav-label">&larr; Surface</span><span class="nav-title">加密交易所 Lead Agent 岗</span></a>
+    <a class="next" href="../index.html"><span class="nav-label">回到目录 &rarr;</span><span class="nav-title">Index</span></a>
+  </nav>
+
+</div>
+</body>
+</html>

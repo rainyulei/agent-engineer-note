@@ -1,0 +1,263 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>24 Deep：Evaluation 的数学与工程</title>
+  <link rel="stylesheet" href="../assets/style.css">
+</head>
+<body>
+<div class="container">
+
+  <nav class="breadcrumb">
+    <a href="../index.html">Index</a>
+    <span class="sep">/</span>
+    <a href="index.html">24 Evaluation</a>
+    <span class="sep">/</span>
+    <span>更深一层</span>
+  </nav>
+
+  <header class="page-header">
+    <span class="tag tag-deep">Deep Dive</span>
+    <h1>Evaluation 的数学与工程</h1>
+    <p class="subtitle">Surface 讲了评估方法、RAG 指标手算、LLM 裁判偏见、Agent 轨迹评估。这一页讲 <strong>G-Eval 的 logprobs 加权数学、Position Bias 的量化消除（BPC）、Agent Trajectory 的形式化评分、统计显著性检验、以及让 eval 失效的五种反模式</strong>。</p>
+    <a class="depth-toggle" href="index.html">&larr; 回到图解版</a>
+  </header>
+
+  <!-- ═══ 1. G-Eval 数学 ═══ -->
+  <section class="concept">
+    <h2>1. G-Eval 的数学：用 logprobs 做加权评分</h2>
+    <p>Surface 讲了 G-Eval 的思路（先生成评分步骤再打分）。但直接取 argmax（模型输出 "4" 就记 4 分）有个大问题：<strong>方差高、不稳定</strong>。同一条输入跑两次可能一次 4 一次 3，因为这两个 token 的概率可能很接近（比如 p(4)=0.45, p(3)=0.40）。</p>
+
+    <div class="math">
+      <p><strong>Argmax 评分：</strong>score = argmax<sub>s</sub> p(s) = 4（忽略了 p(3)=0.40 这个信息）</p>
+      <p><strong>加权期望评分：</strong>score = &sum;<sub>i=1</sub><sup>5</sup> p(s<sub>i</sub>) &middot; s<sub>i</sub></p>
+      <p>例：p(1)=0.02, p(2)=0.08, p(3)=0.40, p(4)=0.45, p(5)=0.05</p>
+      <p>score = 0.02&times;1 + 0.08&times;2 + 0.40&times;3 + 0.45&times;4 + 0.05&times;5 = <strong>3.43</strong></p>
+    </div>
+
+    <div class="key-point">
+      <span class="label">为什么更好</span>
+      <span>加权期望利用了概率分布的全部信息，而非只取峰值。两次运行即使 logprobs 有微小波动，加权分也几乎不变（连续值 vs 离散跳变）。研究显示加权评分与人工评分的 Spearman 相关性从 argmax 的 ~0.56 提升到 ~0.64。</span>
+    </div>
+
+    <p><strong>实现要点：</strong>需要 API 返回 <code>logprobs</code>（OpenAI 支持 top_logprobs 参数，Anthropic 暂不支持 logprobs，需用多次采样近似）。只取评分 token（"1"~"5"）的 logprobs，归一化后加权。如果模型输出的不是纯数字 token（如 "4/5"），要做 token 级解析。</p>
+
+    <div class="callout"><strong>与 calibration 的关系：</strong>加权评分隐式假设模型的概率分布是校准过的（calibrated）——即 p(4)=0.45 真的意味着 45% 的情况下答案值 4 分。如果模型 over-confident（总是把 90% 概率给某个分），加权也没用。所以 G-Eval 的 CoT 步骤除了提高准确率，还有个副作用：<strong>让概率分布更分散、更接近校准</strong>，因为它强迫模型"想清楚再打分"而非直觉给分。</span></div>
+  </section>
+
+  <!-- ═══ 2. Position Bias 量化与消除 ═══ -->
+  <section class="concept">
+    <h2>2. Position Bias 的量化与消除：BPC 方法</h2>
+    <p>Surface 讲了三种偏见和基本对策（position-swap）。但简单的 A/B 交换只解决 pairwise 场景。对于 rubric-based pointwise 评分（给一个输出按 1-5 档打分），position bias 更隐蔽：<strong>模型倾向于选 rubric 中特定位置的选项</strong>，而非真正匹配的那档。</p>
+
+    <div class="math">
+      <p><strong>Balanced Positional Calibration (BPC)：</strong></p>
+      <p>对 k 个评分档位（如 1,2,3,4,5），有 k! = 120 种排列方式</p>
+      <p>对每条评估样本，从 k! 排列中采样 m 种（实践中 m=6~10 即可）</p>
+      <p>每种排列下让裁判打分，最终分 = 所有排列结果的多数投票或均值</p>
+    </div>
+
+    <table class="comparison">
+      <tr><th>方法</th><th>做法</th><th>Cohen's &kappa;（与人工一致性）</th><th>调用成本</th></tr>
+      <tr><td>无校准（原始）</td><td>rubric 按固定顺序 1,2,3,4,5</td><td>~0.35</td><td>1x</td></tr>
+      <tr><td>Position-swap（pairwise）</td><td>A/B 两个顺序各跑一次</td><td>~0.45</td><td>2x</td></tr>
+      <tr><td class="highlight">BPC（均衡排列）</td><td>从 k! 排列中采样 m 种，取多数投票</td><td class="highlight">~0.65</td><td>mx</td></tr>
+    </table>
+
+    <div class="key-point">
+      <span class="label">实操建议</span>
+      <span>m=6 时 Cohen's &kappa; 已接近饱和，再加排列收益递减。成本 6x 看似高，但相比人工标注仍便宜几个数量级。对高价值评估（模型选型、重大 prompt 变更）值得投入。日常回归用 m=3 即可。</span>
+    </div>
+
+    <p><strong>为什么有效：</strong>position bias 是系统性的（总偏好某个位置），而非随机噪声。通过均匀覆盖所有位置，bias 被对称地抵消。数学上等价于对 bias 做了一个无偏估计器。</p>
+  </section>
+
+  <!-- ═══ 3. Agent Trajectory Scoring ═══ -->
+  <section class="concept">
+    <h2>3. Agent Trajectory 的形式化评分</h2>
+    <p>Surface 讲了"评终点更要评轨迹"的直觉。这里给出形式化定义和可计算的评分公式。</p>
+
+    <div class="math">
+      <p><strong>轨迹定义：</strong>T = (s<sub>0</sub>, a<sub>1</sub>, o<sub>1</sub>, a<sub>2</sub>, o<sub>2</sub>, ..., a<sub>n</sub>, o<sub>n</sub>)</p>
+      <p>其中 s<sub>0</sub> = 初始状态，a<sub>i</sub> = 第 i 步动作（工具名+参数），o<sub>i</sub> = 观察/返回值</p>
+      <p><strong>综合评分：</strong>Score(T) = w<sub>1</sub>&middot;Success + w<sub>2</sub>&middot;ActionAcc + w<sub>3</sub>&middot;ArgAcc + w<sub>4</sub>&middot;OrderScore + w<sub>5</sub>&middot;Efficiency</p>
+    </div>
+
+    <table class="comparison">
+      <tr><th>分项</th><th>怎么算</th><th>量化什么</th></tr>
+      <tr><td><strong>Success</strong></td><td>最终状态是否达成目标（0/1）</td><td>端到端成败</td></tr>
+      <tr><td><strong>ActionAcc</strong></td><td>正确工具选择数 / 总步数</td><td>每步是否选对工具</td></tr>
+      <tr><td><strong>ArgAcc</strong></td><td>参数完全正确的步数 / 总步数</td><td>工具参数填对没</td></tr>
+      <tr><td><strong>OrderScore</strong></td><td>1 - edit_distance(T<sub>actions</sub>, T*<sub>actions</sub>) / max(|T|, |T*|)</td><td>步骤顺序合理性</td></tr>
+      <tr><td><strong>Efficiency</strong></td><td>n* / n（理想步数 / 实际步数）</td><td>有没有绕路</td></tr>
+    </table>
+
+    <div class="code-block">
+      <pre><code># Trajectory scoring 实现
+def score_trajectory(actual, ideal, goal_reached):
+    # Success: 二元
+    success = 1.0 if goal_reached else 0.0
+
+    # Action accuracy: 逐步比对工具名
+    action_matches = sum(
+        1 for a, i in zip(actual, ideal) if a.tool == i.tool
+    )
+    action_acc = action_matches / max(len(actual), 1)
+
+    # Argument accuracy: 工具名对了才比参数
+    arg_matches = sum(
+        1 for a, i in zip(actual, ideal)
+        if a.tool == i.tool and a.args == i.args
+    )
+    arg_acc = arg_matches / max(len(actual), 1)
+
+    # Order score: 编辑距离归一化
+    actual_tools = [a.tool for a in actual]
+    ideal_tools = [i.tool for i in ideal]
+    dist = levenshtein(actual_tools, ideal_tools)
+    order = 1 - dist / max(len(actual_tools), len(ideal_tools), 1)
+
+    # Efficiency: 理想步数 / 实际步数
+    efficiency = min(len(ideal) / max(len(actual), 1), 1.0)
+
+    # 加权（可按任务调整）
+    weights = [0.3, 0.2, 0.15, 0.15, 0.2]
+    components = [success, action_acc, arg_acc, order, efficiency]
+    return sum(w * c for w, c in zip(weights, components))</code></pre>
+    </div>
+
+    <div class="callout"><strong>处理多条正确路径：</strong>当存在多条合理的理想轨迹 T*<sub>1</sub>, T*<sub>2</sub>, ... 时，取 max: OrderScore = max<sub>j</sub> OrderScore(T, T*<sub>j</sub>)。理想轨迹可以人工标注几条典型路径，也可以用 LLM-as-judge 评"这条轨迹的每步是否合理"来替代硬性对比。后者更灵活但引入裁判偏见。</div>
+  </section>
+
+  <!-- ═══ 4. Statistical Rigor ═══ -->
+  <section class="concept">
+    <h2>4. 统计显著性：别拿噪声当信号</h2>
+    <p>"改了 prompt，准确率从 82% 涨到 85%，是真变好了还是随机波动？"——这个问题只有统计检验能回答。</p>
+
+    <div class="math">
+      <p><strong>Bootstrap 置信区间：</strong></p>
+      <p>从 N 条测试结果中有放回地采样 N 条，算一次指标。重复 B=1000 次，取 2.5% 和 97.5% 分位数 = 95% CI。</p>
+      <p>若两个系统的 CI 不重叠，差异显著。</p>
+    </div>
+
+    <div class="math">
+      <p><strong>McNemar's Test（配对比较）：</strong></p>
+      <p>同一测试集上跑 prompt A 和 prompt B，每条用例记录 (A对/错, B对/错)：</p>
+      <p>| | B 对 | B 错 |</p>
+      <p>| A 对 | a | b |</p>
+      <p>| A 错 | c | d |</p>
+      <p>&chi;&sup2; = (b - c)&sup2; / (b + c)，自由度 1</p>
+      <p>只看 b 和 c（两个系统不一致的用例）。若 &chi;&sup2; &gt; 3.84（p &lt; 0.05），差异显著。</p>
+    </div>
+
+    <div class="key-point">
+      <span class="label">样本量估算</span>
+      <span>要检测 5% 的改进（如 80%→85%）在 p&lt;0.05 下显著，大约需要 <strong>~250 条</strong>测试用例。检测 2% 改进需要 ~1500 条。测试集太小，任何结论都不可靠。</span>
+    </div>
+
+    <table class="comparison">
+      <tr><th>场景</th><th>推荐方法</th><th>何时用</th></tr>
+      <tr><td>单系统的指标 CI</td><td>Bootstrap resampling</td><td>报告指标时（如"准确率 83% &plusmn; 2.5%"）</td></tr>
+      <tr><td>A vs B 配对比较</td><td>McNemar's test</td><td>prompt/模型变更前后对比</td></tr>
+      <tr><td>同时测多个指标</td><td>Bonferroni correction</td><td>阈值从 0.05 调为 0.05/m（m=指标数）</td></tr>
+      <tr><td>连续值指标 A vs B</td><td>Paired t-test / Wilcoxon</td><td>G-Eval 分等连续评分的对比</td></tr>
+    </table>
+
+    <div class="callout"><strong>Bonferroni correction 的直觉：</strong>如果你同时看 5 个指标，每个用 p&lt;0.05 判断，那"至少一个假阳性"的概率高达 ~23%（1 - 0.95<sup>5</sup>）。Bonferroni 把每个指标的阈值收紧为 0.05/5 = 0.01，控制整体假阳性率。代价是更难检测到真改进——所以尽量少测指标、多攒样本。</div>
+  </section>
+
+  <!-- ═══ 5. Eval 反模式 ═══ -->
+  <section class="concept">
+    <h2>5. 让 Eval 失效的五种反模式</h2>
+    <table class="comparison">
+      <tr><th>反模式</th><th>表现</th><th>检测</th><th>修法</th></tr>
+      <tr>
+        <td class="bad"><strong>数据污染</strong></td>
+        <td>调 prompt 时用过的样例混进了测试集，eval 分虚高</td>
+        <td>开发集和测试集做 query 级去重；换一批全新用例看分是否大跌</td>
+        <td>严格隔离 dev/test；测试集由独立人员管理</td>
+      </tr>
+      <tr>
+        <td class="bad"><strong>指标博弈</strong></td>
+        <td>为提高 faithfulness 只回答"根据资料"，但答案变得无用/过短</td>
+        <td>看 answer relevancy 和 usefulness 是否同步下降；用户满意度与自动指标背离</td>
+        <td>多指标联合看，设下限而非只优化单指标</td>
+      </tr>
+      <tr>
+        <td class="bad"><strong>Eval-Prod Gap</strong></td>
+        <td>测试集全是干净标准问题，但生产流量有拼写错误/多语言/对抗输入</td>
+        <td>定期从线上采样和测试集做分布比较（query 长度/类型/语言）</td>
+        <td>把线上失败用例持续回灌测试集；刻意塞 edge case</td>
+      </tr>
+      <tr>
+        <td class="bad"><strong>单指标隧道视野</strong></td>
+        <td>只看准确率，忽略延迟/成本/安全。准确率 95% 但 p99 延迟 30s</td>
+        <td>建立多维 dashboard，设每个维度的底线</td>
+        <td>定义 SLO（准确率 &ge; X% AND 延迟 &le; Yms AND 成本 &le; $Z/req）</td>
+      </tr>
+      <tr>
+        <td class="bad"><strong>幸存者偏差</strong></td>
+        <td>golden set 只收集"模型能处理的"用例，漏掉"模型完全不会的"场景</td>
+        <td>检查测试集覆盖率：哪些意图/场景没有用例？</td>
+        <td>按意图分类系统地补用例；故意加"应该拒答"的用例</td>
+      </tr>
+    </table>
+
+    <div class="key-point">
+      <span class="label">终极检验</span>
+      <span>如果你的 eval 指标全在涨，但用户投诉也在涨，那 eval 一定有上述某种（或多种）反模式。此时应暂停优化，先修 eval 本身。</span>
+    </div>
+  </section>
+
+  <!-- ═══ 面试深追问 ═══ -->
+  <section class="concept">
+    <h2>面试深追问</h2>
+    <div class="interview-qa" onclick="this.classList.toggle('open')">
+      <div class="question">G-Eval 用 logprobs 做加权评分比 argmax 好在哪？推导一下方差的差异</div>
+      <div class="answer"><p>Argmax 把连续概率分布压缩成离散决策：p(4)=0.45 和 p(3)=0.40 时选 4，但两次运行概率微扰可能翻转成 3，方差约 Var(argmax) &asymp; &sum;p<sub>i</sub>(s<sub>i</sub> - &mu;)&sup2; 但受到"翻转"的不连续性放大。加权期望 score = &sum;p<sub>i</sub>&middot;s<sub>i</sub> 是概率分布的连续函数，logprobs 的微小波动只引起分数的微小变化（如 3.43 vs 3.45），不会出现 3→4 的跳变。实证：加权评分的 run-to-run 方差降低约 40%，与人工的 Spearman 相关从 ~0.56 提升到 ~0.64。前提是模型概率需大致校准。</p></div>
+    </div>
+    <div class="interview-qa" onclick="this.classList.toggle('open')">
+      <div class="question">怎么用 McNemar's test 判断 prompt A 是否显著优于 prompt B？</div>
+      <div class="answer"><p>在<strong>同一测试集</strong>上跑 A 和 B，逐条记录结果。构建 2&times;2 列联表：a=两者都对, b=A 对 B 错, c=A 错 B 对, d=两者都错。只关注 b 和 c（不一致的用例），算 &chi;&sup2; = (b-c)&sup2;/(b+c)。若 &chi;&sup2; &gt; 3.84（p&lt;0.05），认为差异显著。例：100 条用例中 b=15 (A 对 B 错), c=5 (A 错 B 对)，&chi;&sup2; = (15-5)&sup2;/20 = 5.0 &gt; 3.84，A 显著优于 B。注意 b+c 要 &ge; 25 才可靠，否则用 exact binomial test。</p></div>
+    </div>
+    <div class="interview-qa" onclick="this.classList.toggle('open')">
+      <div class="question">你的 eval 指标都在涨，但用户投诉也在涨，可能的原因是什么？</div>
+      <div class="answer"><p>五种可能：① <strong>Eval-Prod Gap</strong>：测试集不代表真实流量（缺 edge case / 多语言 / 对抗输入），eval 测的不是用户遇到的场景；② <strong>指标博弈</strong>：为提高 faithfulness 让模型只复述资料，答案变得过短/无用；③ <strong>数据污染</strong>：开发样例混入测试集，分数虚高；④ <strong>单指标隧道视野</strong>：准确率涨了但延迟/格式/安全恶化；⑤ <strong>幸存者偏差</strong>：测试集只覆盖"能答的"，漏了"完全不会的"新场景。修法：暂停优化，先从投诉中提取真实失败用例回灌测试集，建多维指标 dashboard。</p></div>
+    </div>
+    <div class="interview-qa" onclick="this.classList.toggle('open')">
+      <div class="question">Agent trajectory 的评估中，怎么处理"多条正确路径"的问题？</div>
+      <div class="answer"><p>两种策略：① <strong>多理想轨迹 + max</strong>：人工标注 2-3 条合理路径 T*<sub>1</sub>, T*<sub>2</sub>，对每条算 OrderScore，取 max。这保证"只要走了任一合理路径都不被惩罚"。② <strong>LLM-as-judge 评轨迹合理性</strong>：不硬性对比理想轨迹，而是让裁判模型按 rubric 判断"每步是否合理、有没有冗余步"，给出逐步评分。后者更灵活但引入裁判偏见。实践中常混用：关键步骤用硬对比（如"必须调了 X 工具"），顺序和细节用裁判判断。</p></div>
+    </div>
+    <div class="interview-qa" onclick="this.classList.toggle('open')">
+      <div class="question">如果让你从零搭一个 RAG 系统的 eval pipeline，分哪几步？每步用什么工具？</div>
+      <div class="answer"><p><strong>Step 1 建 golden set：</strong>收 50-100 条真实 query + 标准答案 + 应命中的文档块。来源：产品日志 + 人工标注。<strong>Step 2 选指标：</strong>检索侧 context recall + precision（用 Ragas），生成侧 faithfulness + relevancy（Ragas / DeepEval）。<strong>Step 3 LLM 裁判校准：</strong>抽 20 条人工打分，算 Cohen's &kappa;，不够就改 rubric/加 BPC。<strong>Step 4 回归门禁：</strong>挂进 CI（promptfoo / 自建脚本），每改 prompt/模型/检索参数跑一遍，指标掉超阈值挡合并。<strong>Step 5 线上闭环：</strong>上线后接 Langfuse/LangSmith 做无参考评估（faithfulness + 安全），收集 &lt;0.3 分的 case 回灌 golden set。整套闭环 2-3 周能跑起来。</p></div>
+    </div>
+  </section>
+
+  <!-- ═══ 别说错的话 ═══ -->
+  <section class="concept">
+    <h2>别说错的话（Deep 级）</h2>
+    <table class="comparison">
+      <tr><th>别这么说</th><th>为什么错</th></tr>
+      <tr><td class="bad">G-Eval 直接取模型输出的数字就行</td><td>argmax 方差高、run-to-run 不稳定。用 logprobs 加权期望方差降 ~40%、与人工相关性更高。</td></tr>
+      <tr><td class="bad">Position-swap（交换 A/B）就能消除位置偏见</td><td>只解决 pairwise。Rubric-based pointwise 评分需要均衡排列校准（BPC），在 k! 排列中采样才能有效消除。</td></tr>
+      <tr><td class="bad">准确率从 82% 涨到 85% 就说明改进了</td><td>3% 差异在 100 条测试集上很可能是噪声。需要 McNemar's test 或 bootstrap CI 确认显著性，~250 条才能检测 5% 改进。</td></tr>
+      <tr><td class="bad">eval 指标涨了就是系统变好了</td><td>可能是数据污染/指标博弈/eval-prod gap。指标涨但用户投诉涨是最强的警示信号，先修 eval 再优化系统。</td></tr>
+    </table>
+  </section>
+
+  <!-- ═══ Sources ═══ -->
+  <section class="sources">
+    <h2>Sources</h2>
+    <ul>
+      <li data-idx="1"><a href="https://arxiv.org/abs/2303.16634">Liu et al., "G-Eval: NLG Evaluation using GPT-4 with Better Human Alignment", 2023</a></li>
+      <li data-idx="2"><a href="https://arxiv.org/abs/2306.05685">Zheng et al., "Judging LLM-as-a-Judge with MT-Bench and Chatbot Arena", 2023</a></li>
+      <li data-idx="3"><a href="https://arxiv.org/abs/2602.02219">"Revealing Position Bias in Rubric-Based LLM-as-a-Judge", 2026</a></li>
+      <li data-idx="4"><a href="https://docs.ragas.io/">Ragas Documentation (RAG evaluation metrics)</a></li>
+    </ul>
+  </section>
+
+</div>
+</body>
+</html>

@@ -1,0 +1,250 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>缓存 / Redis — 更深一层</title>
+  <link rel="stylesheet" href="../assets/style.css">
+</head>
+<body>
+<div class="container">
+
+  <nav class="breadcrumb">
+    <a href="../index.html">Index</a>
+    <span class="sep">/</span>
+    <a href="index.html">25 缓存 / Redis</a>
+    <span class="sep">/</span>
+    <span>更深一层</span>
+  </nav>
+
+  <header class="page-header">
+    <span class="tag tag-deep">Deep</span>
+    <h1>缓存工程深入：语义缓存优化 / 穿透击穿雪崩 / Redis Cluster / 多级架构</h1>
+  </header>
+
+  <!-- §1 语义缓存精确率优化 -->
+  <section class="step">
+    <span class="step-label">§1</span>
+    <h2>语义缓存的精确率/召回率优化</h2>
+
+    <h3>单阈值的局限</h3>
+    <p>Surface 讲过"一个余弦阈值"控命中——但实际场景里同一个阈值无法兼顾所有 query 类型。相似度 0.88 对 FAQ 是安全命中，对含数字/实体的精确查询可能是误命中。</p>
+
+    <h3>多级过滤（推荐生产方案）</h3>
+    <table class="comparison">
+      <tr><th>阶段</th><th>做什么</th><th>延迟</th></tr>
+      <tr><td><strong>Stage 1: 向量召回</strong></td><td>ANN 找 top-5 最近邻</td><td>~2ms</td></tr>
+      <tr><td><strong>Stage 2: 粗筛</strong></td><td>cosine ≥ 0.92 直接命中；≤ 0.80 直接放行到 LLM</td><td>~0ms</td></tr>
+      <tr><td><strong>Stage 3: 灰区验证</strong></td><td>0.80 &lt; sim &lt; 0.92 的用轻量 LLM（haiku 级）判"这两个问题答案是否相同？"</td><td>~200ms</td></tr>
+    </table>
+    <p>灰区验证只对边界 case 调一次轻量模型（成本约正式调用的 1/20），把误命中率从 ~2% 压到 &lt;0.3%，同时命中率提升 8-12%（灰区里约 60% 其实可以复用）。</p>
+
+    <h3>Confidence-Weighted Caching</h3>
+    <p>写缓存时同时存 <code>confidence</code>（模型自评或 logprob 均值）。返回时双门槛：similarity ≥ θ_sim <strong>且</strong> confidence ≥ θ_conf。低置信度答案即使 query 很像也不复用——避免"上次模型不确定的回答"被当成权威答案反复返回。</p>
+
+    <h3>Namespace 隔离</h3>
+    <ul>
+      <li><strong>Per-user</strong>：key 前缀加 user_id，"我的订单"不跨用户命中</li>
+      <li><strong>Per-session</strong>：多轮对话上下文不同，同一问题不同 session 答案可能不同</li>
+      <li><strong>Per-source-version</strong>：底层知识库更新时，用 source_version 隔离新旧缓存</li>
+    </ul>
+
+    <h3>语义缓存失效</h3>
+    <p>传统 TTL 对语义缓存不够——知识库更新后旧答案还在。方案：给每条缓存关联 <code>source_doc_ids</code>，文档更新时发事件删对应缓存条目。或更粗粒度：知识库每次更新全局 version++，缓存 key 含 version，自然失效。</p>
+  </section>
+
+  <!-- §2 穿透/击穿/雪崩 -->
+  <section class="step">
+    <span class="step-label">§2</span>
+    <h2>缓存穿透/击穿/雪崩的工程解法</h2>
+
+    <table class="comparison">
+      <tr><th>问题</th><th>是什么</th><th>解法</th></tr>
+      <tr><td><strong>穿透</strong></td><td>大量请求查一个<strong>根本不存在</strong>的 key，全部穿到后端</td><td>Bloom Filter 前置拦截；对不存在的 key 缓存空值（短 TTL）</td></tr>
+      <tr><td><strong>击穿</strong></td><td>一个热点 key 过期瞬间，大量并发同时打到 LLM</td><td>Singleflight / 互斥锁：只放一个请求去 LLM，其余等结果</td></tr>
+      <tr><td><strong>雪崩</strong></td><td>大批 key 同时过期 / Redis 宕机，全部请求穿透</td><td>TTL 加随机抖动（±10-20%）；多级缓存（本地→Redis→LLM）；预热</td></tr>
+    </table>
+
+    <h3>Singleflight 实现（Python asyncio）</h3>
+    <div class="code-block"><pre>import asyncio
+from collections import defaultdict
+
+class SingleFlight:
+    def __init__(self):
+        self._futures: dict[str, asyncio.Future] = {}
+        self._lock = asyncio.Lock()
+
+    async def do(self, key: str, fn):
+        async with self._lock:
+            if key in self._futures:
+                return await self._futures[key]  # 等已有的请求
+            fut = asyncio.get_event_loop().create_future()
+            self._futures[key] = fut
+
+        try:
+            result = await fn()
+            fut.set_result(result)
+            return result
+        except Exception as e:
+            fut.set_exception(e)
+            raise
+        finally:
+            async with self._lock:
+                del self._futures[key]
+
+# 使用：1000 个并发请求同一个 key，只有一个打 LLM
+sf = SingleFlight()
+answer = await sf.do(cache_key, lambda: call_llm(prompt))</pre></div>
+
+    <h3>TTL 抖动</h3>
+    <p>基础 TTL = 1 小时的 key，实际设 <code>TTL = 3600 + random(-360, 360)</code>（±10%）。1000 个 key 的过期时间就分散在 54-66 分钟内，不会同时失效。生产里抖动 10-20% 是常见经验值。</p>
+  </section>
+
+  <!-- §3 Redis Cluster -->
+  <section class="step">
+    <span class="step-label">§3</span>
+    <h2>Redis Cluster 与高可用</h2>
+
+    <h3>单节点天花板</h3>
+    <p>单 Redis 实例：内存上限约 ~64-128GB（取决于机器），QPS 约 10-20 万（纯读）。AI 应用语义缓存存 100 万条（每条 embedding 1536 维 × 4B + 答案 ~2KB ≈ 8KB/条）→ 约 8GB，单节点够。但 QPS 或存储超限时需要 Cluster。</p>
+
+    <table class="comparison">
+      <tr><th>方案</th><th>定位</th><th>特点</th></tr>
+      <tr><td><strong>Redis Sentinel</strong></td><td>高可用（HA）</td><td>主从 + 自动故障转移；不分片，主节点仍是单点容量瓶颈</td></tr>
+      <tr><td><strong>Redis Cluster</strong></td><td>分片 + HA</td><td>16384 个 hash slot 分到多个主节点；客户端感知 slot 路由（MOVED 重定向）；跨 slot 操作受限（multi-key 命令需在同 slot）</td></tr>
+      <tr><td><strong>DragonflyDB</strong></td><td>Redis 兼容替代</td><td>多线程单实例，单机 QPS 可达百万+；内存效率更高；省去 Cluster 运维复杂度</td></tr>
+    </table>
+
+    <h3>AI 缓存的持久化选择</h3>
+    <ul>
+      <li><strong>纯缓存（可重算）</strong>：关闭持久化。丢了再算——语义缓存/exact 缓存都能重建，冷启动损失可接受</li>
+      <li><strong>状态存储（会话/任务进度）</strong>：开 AOF（appendfsync everysec），最多丢 1 秒数据</li>
+      <li><strong>RDB</strong>：适合定时快照备份，不适合不能丢数据的场景</li>
+    </ul>
+
+    <h3>内存优化</h3>
+    <ul>
+      <li>小 Hash 用 ziplist 编码（<code>hash-max-ziplist-entries 128</code>），省 ~60% 内存</li>
+      <li>embedding 向量存 float16 而非 float32（精度损失 &lt;0.1%，省一半空间）</li>
+      <li>答案文本做 gzip 压缩后存（解压 &lt;0.1ms，省 50-70% 空间）</li>
+    </ul>
+  </section>
+
+  <!-- §4 多级缓存 -->
+  <section class="step">
+    <span class="step-label">§4</span>
+    <h2>多级缓存架构</h2>
+
+    <table class="comparison">
+      <tr><th>层级</th><th>存储</th><th>延迟</th><th>容量</th><th>一致性</th></tr>
+      <tr><td><strong>L1 进程内</strong></td><td>dict / LRU cache</td><td>~0.01ms</td><td>小（几百 MB）</td><td>每实例独立，最终一致</td></tr>
+      <tr><td><strong>L2 Redis</strong></td><td>Redis / DragonflyDB</td><td>~0.5-1ms</td><td>大（几十 GB）</td><td>所有实例共享</td></tr>
+      <tr><td><strong>L3 LLM</strong></td><td>模型调用</td><td>2000-5000ms</td><td>无限</td><td>权威源</td></tr>
+    </table>
+
+    <h3>读取流程</h3>
+    <p>L1 命中 → 直接返回（最快）。L1 未命中 → 查 L2 Redis → 命中则返回并回填 L1。L2 未命中 → 打 LLM → 写回 L2 和 L1。</p>
+
+    <h3>一致性策略</h3>
+    <ul>
+      <li><strong>Cache-aside（旁路）</strong>：应用自己管"查缓存→未命中则查源→写缓存"。最常用，灵活</li>
+      <li><strong>Write-through</strong>：写源时同步写缓存。AI 场景少用（LLM 不是你控制的写入）</li>
+      <li><strong>L1 短 TTL</strong>：进程内缓存 TTL 设 30-60 秒，自然过期后下次从 L2 拿最新。简单且够用</li>
+    </ul>
+
+    <h3>部署预热</h3>
+    <p>新版本上线时 L1 为空（冷启动），大量请求穿透到 L2/L3。解法：上线前用 warm-up 脚本把 top-N 热门 query 预跑一遍填入缓存；或灰度发布让流量缓慢爬坡。</p>
+  </section>
+
+  <!-- §5 Prompt Caching -->
+  <section class="step">
+    <span class="step-label">§5</span>
+    <h2>Prompt Caching 深入（Provider 侧）</h2>
+
+    <h3>原理</h3>
+    <p>Anthropic/OpenAI 的 prompt caching 缓存的是 <strong>prefill 阶段的 KV Cache 计算结果</strong>。多个请求如果共享相同的 prompt 前缀（system prompt + tools + examples），后续请求跳过这段前缀的 prefill 计算，直接从缓存的 KV 状态继续。</p>
+
+    <h3>关键参数</h3>
+    <table class="comparison">
+      <tr><th>Provider</th><th>最小前缀</th><th>缓存有效期</th><th>成本节省</th></tr>
+      <tr><td>Anthropic</td><td>1024 tokens</td><td>~5 分钟（使用续期）</td><td>缓存部分 90% 折扣，首次写入加 25%</td></tr>
+      <tr><td>OpenAI</td><td>1024 tokens</td><td>5-10 分钟</td><td>缓存部分 50% 折扣，无写入加价</td></tr>
+    </table>
+
+    <h3>最优 Prompt 结构</h3>
+    <div class="code-block"><pre># 最大化 prompt cache 命中的排列顺序：
+# ┌─ 缓存区（稳定不变）─────────────────────┐
+# │ system prompt                            │
+# │ tool definitions (JSON Schema)           │
+# │ few-shot examples                        │
+# │ RAG context (按相关性排序，最相关在后)      │
+# └──────────────────────────────────────────┘
+# ┌─ 变化区（每次不同）─────────────────────┐
+# │ user message                             │
+# └──────────────────────────────────────────┘
+# 关键：稳定内容在前、变化内容在后 → 前缀匹配最大化</pre></div>
+
+    <h3>与应用层缓存的配合</h3>
+    <ul>
+      <li><strong>互补而非冲突</strong>：应用层 exact/semantic 缓存命中 → 完全跳过 LLM 调用（省 100%）。未命中时 prompt caching 让 LLM 调用本身更便宜（省 50-90% 的 prefill 成本）</li>
+      <li><strong>优化顺序</strong>：先做应用层缓存（能省最多），再优化 prompt 结构让 provider 缓存命中率高</li>
+      <li><strong>注意</strong>：语义缓存的"灰区 LLM 验证"如果用同一前缀，也能吃到 prompt caching 折扣</li>
+    </ul>
+  </section>
+
+  <!-- §6 面试深追问 -->
+  <section class="concept">
+    <h2>面试深追问</h2>
+    <div class="interview-qa" onclick="this.classList.toggle('open')">
+      <div class="question">语义缓存误命中率 2% 你能接受吗？怎么降到 0.5% 以下？</div>
+      <div class="answer"><p>2% 对多数场景不可接受（每 50 个请求有 1 个返回错误答案）。降到 0.5% 以下的方案：<strong>多级过滤</strong>——高相似度（≥0.92）直接命中、低相似度（≤0.80）直接穿透、灰区（0.80-0.92）用轻量 LLM 做"答案是否等价"验证。再加 <strong>confidence-weighted</strong>（低置信度答案不复用）和 <strong>namespace 隔离</strong>（用户/session/source 版本分开）。实测可以把误命中率压到 &lt;0.3% 同时命中率还能提升 8-12%。</p></div>
+    </div>
+    <div class="interview-qa" onclick="this.classList.toggle('open')">
+      <div class="question">一个热点 key 同时过期，1000 个请求同时打到 LLM，怎么防？具体代码怎么写？</div>
+      <div class="answer"><p>这是<strong>缓存击穿</strong>。用 <strong>Singleflight 模式</strong>：对同一个 key 的并发请求，只放一个去打 LLM、其余 await 那个请求的 Future。实现：用 asyncio.Lock 保护一个 dict[key → Future]，首个请求创建 Future 并执行、后来者直接 await 已有 Future。还可以加<strong>逻辑过期</strong>（TTL 前 10% 时间异步刷新），让 key 永远不"真正过期"。分布式场景用 Redis 分布式锁（SETNX + 短 TTL）做 singleflight。</p></div>
+    </div>
+    <div class="interview-qa" onclick="this.classList.toggle('open')">
+      <div class="question">Redis 单节点扛不住了怎么办？Cluster 的 hash slot 怎么分配？</div>
+      <div class="answer"><p>先判断瓶颈：<strong>QPS</strong> 不够 → 加只读从节点（读写分离）或上 DragonflyDB（多线程单机百万 QPS）。<strong>内存</strong>不够 → Redis Cluster 分片。Cluster 把 key 空间映射到 <strong>16384 个 hash slot</strong>（CRC16(key) % 16384），slot 均匀分配到多个主节点。注意：跨 slot 的 multi-key 操作不行，要么用 hash tag <code>{prefix}</code> 强制同 slot，要么业务层保证。AI 缓存场景：100 万条语义缓存约 8-10GB，单节点通常够；session 数据量大或 QPS 极高才需要 Cluster。</p></div>
+    </div>
+    <div class="interview-qa" onclick="this.classList.toggle('open')">
+      <div class="question">你的缓存策略怎么和 Anthropic 的 prompt caching 配合？两者是互补还是冲突？</div>
+      <div class="answer"><p><strong>互补</strong>。应用层缓存（exact/semantic）命中 → 完全不调 LLM，省 100%。未命中时才调 LLM，此时 prompt caching 让 prefill 便宜 90%。优化顺序：先最大化应用层命中率（阈值调优、namespace、预热），再优化 prompt 结构让 provider 缓存命中（稳定内容前置、变化内容后置）。两层叠加效果：假设应用层命中 60%、剩余 40% 打 LLM 且 prompt cache 命中省 90% prefill → 总成本约原来的 20-25%。</p></div>
+    </div>
+    <div class="interview-qa" onclick="this.classList.toggle('open')">
+      <div class="question">设计一个支持 100 万条语义缓存的系统，选型怎么做？</div>
+      <div class="answer"><p>100 万条、每条 embedding 1536 维 float16 + 元数据 ≈ 5-8GB 总数据量。<strong>向量索引</strong>：RediSearch HNSW（&lt;100 万用 Redis 够、运维统一）或 pgvector（和业务 DB 一套、少一个组件）。QPS 预估 &lt;1 万的话单节点 Redis + HNSW 就行。<strong>写入</strong>：异步写回（LLM 响应后后台写缓存，不阻塞返回）。<strong>淘汰</strong>：LRU + TTL 双策略。<strong>失效</strong>：source 版本化 + 事件驱动清理。超过 100 万或 QPS &gt;5 万再考虑 Milvus/Qdrant 专用向量库。</p></div>
+    </div>
+  </section>
+
+  <!-- §7 别说错的话 -->
+  <section class="concept">
+    <h2>别说错的话（Deep 级）</h2>
+    <table class="comparison">
+      <tr><th>别这么说</th><th>为什么错</th></tr>
+      <tr><td class="bad">语义缓存单阈值够了</td><td>单阈值无法兼顾不同 query 类型；多级过滤（粗筛+灰区验证）才能兼顾命中率和精确率</td></tr>
+      <tr><td class="bad">Redis Cluster 自动解决所有扩容</td><td>跨 slot multi-key 操作受限、运维复杂度上升；AI 缓存 &lt;100 万条往往单节点就够</td></tr>
+      <tr><td class="bad">prompt caching 和应用层缓存冲突</td><td>互补——应用层命中省整次调用，未命中时 prompt caching 让调用本身更便宜</td></tr>
+      <tr><td class="bad">缓存只要加了就不用管一致性</td><td>知识库更新后旧缓存还在；要 source 版本化/事件失效/TTL 兜底</td></tr>
+    </table>
+  </section>
+
+  <!-- Sources -->
+  <section class="sources">
+    <h2>Sources</h2>
+    <ul>
+      <li data-idx="1"><a href="https://redis.io/docs/latest/operate/oss_and_stack/management/scaling/">Redis Cluster — Scaling</a></li>
+      <li data-idx="2"><a href="https://github.com/zilliztech/GPTCache">GPTCache — Semantic Cache Architecture</a></li>
+      <li data-idx="3"><a href="https://docs.anthropic.com/en/docs/build-with-claude/prompt-caching">Anthropic — Prompt Caching</a></li>
+      <li data-idx="4"><a href="https://pkg.go.dev/golang.org/x/sync/singleflight">Go singleflight（原始模式参考）</a></li>
+      <li data-idx="5"><a href="https://redis.io/docs/latest/develop/reference/eviction/">Redis — Eviction Policies</a></li>
+    </ul>
+  </section>
+
+  <nav class="page-nav">
+    <a href="index.html"><span class="nav-label">&larr; Surface</span><span class="nav-title">缓存 / Redis</span></a>
+  </nav>
+
+</div>
+</body>
+</html>

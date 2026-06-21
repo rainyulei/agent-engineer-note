@@ -1,0 +1,801 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>OneRoof-NZME 智能搜索 · 技术总览</title>
+<style>
+  :root{
+    --bg:#0d1117;--card:#161b22;--code:#1c2128;--bd:#30363d;--hl:#1f6feb15;
+    --tx:#e6edf3;--mut:#8b949e;--dim:#484f58;--ac:#58a6ff;--gn:#3fb950;--rd:#f85149;--or:#d29922;--pu:#bc8cff;--pk:#f778ba;
+    --mono:'JetBrains Mono','Fira Code',monospace;--radius:8px;
+  }
+  *{margin:0;padding:0;box-sizing:border-box}
+  body{background:var(--bg);color:var(--tx);font-family:'Inter',-apple-system,BlinkMacSystemFont,'Segoe UI','PingFang SC','Microsoft YaHei',sans-serif;line-height:1.75;padding:2rem 1.5rem 5rem}
+  .wrap{max-width:1020px;margin:0 auto}
+  header.top{border-bottom:1px solid var(--bd);padding-bottom:1.8rem;margin-bottom:2.5rem}
+  .kicker{font-size:.8rem;font-weight:700;letter-spacing:.1em;text-transform:uppercase;color:var(--ac);margin-bottom:.6rem}
+  h1{font-size:2.1rem;font-weight:800;line-height:1.2;margin-bottom:.6rem}
+  .sub{color:var(--mut);font-size:1.05rem;max-width:760px}
+  .meta{display:flex;gap:1.5rem;flex-wrap:wrap;margin-top:1.2rem;padding-top:1rem;border-top:1px solid var(--bd)}
+  .meta div{display:flex;flex-direction:column}
+  .meta .v{font-size:1.05rem;font-weight:700;color:var(--ac)}
+  .meta .l{font-size:.72rem;text-transform:uppercase;letter-spacing:.05em;color:var(--dim)}
+  h2{font-size:1.5rem;font-weight:800;margin:2.8rem 0 1rem;padding-top:1.5rem;border-top:1px solid var(--bd);display:flex;align-items:center;gap:.6rem}
+  h2 .n{font-size:.85rem;color:var(--dim);font-weight:700}
+  h3{font-size:1.15rem;font-weight:700;margin:1.6rem 0 .7rem;color:var(--ac)}
+  p{color:var(--mut);margin-bottom:.9rem}
+  strong{color:var(--tx)}
+  ul,ol{margin:.4rem 0 1rem 1.4rem;color:var(--mut)}
+  li{margin-bottom:.35rem}
+  li strong{color:var(--tx)}
+  code{font-family:var(--mono);font-size:.85em;background:var(--code);padding:.1rem .4rem;border-radius:4px;color:var(--or)}
+  .card{background:var(--card);border:1px solid var(--bd);border-radius:var(--radius);padding:1.4rem 1.6rem;margin:1rem 0}
+  .card.ac{border-left:3px solid var(--ac)}
+  .card .tag{display:inline-block;font-size:.7rem;font-weight:700;padding:.15rem .55rem;border-radius:12px;margin-bottom:.6rem}
+  .t-mcp{background:#58a6ff20;color:var(--ac)} .t-pipe{background:#3fb95020;color:var(--gn)}
+  .t-eval{background:#d2992220;color:var(--or)} .t-web{background:#bc8cff20;color:var(--pu)}
+  .grid2{display:grid;grid-template-columns:1fr 1fr;gap:1rem}
+  table{width:100%;border-collapse:collapse;margin:1rem 0;font-size:.9rem}
+  th{text-align:left;padding:.6rem .8rem;background:var(--code);color:var(--ac);font-weight:600;border-bottom:2px solid var(--bd)}
+  td{padding:.55rem .8rem;border-bottom:1px solid var(--bd);color:var(--mut);vertical-align:top}
+  tr:hover td{background:var(--hl)}
+  td strong{color:var(--tx)}
+  .good{color:var(--gn)} .warn{color:var(--or)} .bad{color:var(--rd)}
+  .fig{background:var(--code);border:1px solid var(--bd);border-radius:var(--radius);padding:1.8rem 1rem;margin:1.2rem 0;text-align:center;overflow-x:auto}
+  .fig svg{max-width:100%;height:auto}
+  .cap{font-size:.8rem;color:var(--dim);margin-top:1rem}
+  .callout{background:var(--hl);border-radius:var(--radius);padding:.9rem 1.1rem;margin:1rem 0;font-size:.95rem;color:var(--mut)}
+  .callout.warn{background:#d2992212}
+  .callout strong{color:var(--tx)}
+  .pill{display:inline-block;font-size:.78rem;font-family:var(--mono);background:var(--code);border:1px solid var(--bd);border-radius:20px;padding:.2rem .7rem;margin:.2rem .3rem .2rem 0;color:var(--mut)}
+  .toc{columns:2;column-gap:2rem;font-size:.92rem}
+  .toc a{color:var(--ac);text-decoration:none;display:block;padding:.2rem 0}
+  .toc a:hover{color:var(--gn)}
+  .up{border-left:3px solid var(--pu);background:#bc8cff0d;padding:.8rem 1.1rem;border-radius:0 var(--radius) var(--radius) 0;margin:.6rem 0;font-size:.92rem}
+  .up .label{font-weight:700;color:var(--pu)}
+  /* flow diagrams (复刻自 web demo) */
+  .archflow{display:flex;align-items:stretch;gap:.2rem;overflow-x:auto;padding:1.2rem 0}
+  .anode{flex-shrink:0;width:130px;text-align:center;padding:.7rem .5rem;border:1px solid;border-radius:10px}
+  .anode .t{font-size:.78rem;font-weight:700} .anode .d{font-size:.66rem;color:var(--mut);margin-top:.25rem;line-height:1.4}
+  .a-b{background:#58a6ff14;border-color:#58a6ff44;color:var(--ac)} .a-y{background:#d2992214;border-color:#d2992244;color:var(--or)}
+  .a-g{background:#3fb95014;border-color:#3fb95044;color:var(--gn)} .a-pu{background:#bc8cff14;border-color:#bc8cff44;color:var(--pu)}
+  .a-in{background:#7c83ff14;border-color:#7c83ff44;color:#a5b4fc} .a-or{background:#d2691e14;border-color:#d2691e44;color:#e8a04e}
+  .aarr{flex-shrink:0;align-self:center;color:var(--dim);font-size:1.1rem;padding:0 .15rem}
+  .flow{border:1px solid var(--bd);border-radius:var(--radius);padding:1rem 1.1rem;margin:.8rem 0}
+  .flow .ft{font-weight:700;font-size:.92rem} .flow .fd{font-size:.8rem;color:var(--mut);margin:.25rem 0 .8rem;line-height:1.55}
+  .flow-g{border-left:3px solid var(--gn)} .flow-y{border-left:3px solid var(--or)} .flow-r{border-left:3px solid var(--rd)} .flow-p{border-left:3px solid var(--pu)}
+  .flow-g .ft{color:var(--gn)} .flow-y .ft{color:var(--or)} .flow-r .ft{color:var(--rd)} .flow-p .ft{color:var(--pu)}
+  .frow{display:flex;align-items:center;gap:.25rem;overflow-x:auto;padding-bottom:.5rem}
+  .fn{flex-shrink:0;width:92px;text-align:center;padding:.45rem .35rem;border:1px solid var(--bd);border-radius:6px;background:var(--card)}
+  .fn .t{font-size:.72rem;font-weight:600;color:var(--tx);line-height:1.2} .fn .d{font-size:.62rem;color:var(--dim);margin-top:.2rem;line-height:1.3}
+  .fa{flex-shrink:0;color:var(--dim);font-size:.8rem}
+  .fpar{flex-shrink:0;border:1px dashed var(--dim);border-radius:7px;padding:.3rem .35rem;background:#ffffff05}
+  .fpar .pl{display:block;font-size:.6rem;color:var(--dim);text-align:center;margin-bottom:.25rem}
+  .fpar .fn{margin:.2rem 0;width:88px}
+  .fbr-wrap{flex-shrink:0;display:flex;flex-direction:column;gap:.35rem}
+  .fcond{font-size:.64rem;font-weight:700;color:var(--mut);text-align:center;border:1px solid var(--dim);border-radius:5px;padding:.2rem .4rem;background:#ffffff05}
+  .fbr{display:flex;align-items:center;gap:.2rem;border:1px solid;border-radius:7px;padding:.25rem .35rem}
+  .fbr .bl{font-size:.62rem;font-weight:700;flex-shrink:0;width:54px}
+  .br-g{border-color:#3fb95040;background:#3fb9500a} .br-b{border-color:#58a6ff40;background:#58a6ff0a}
+  .br-r{border-color:#f8514940;background:#f851490a} .br-y{border-color:#d2992240;background:#d299220a} .br-m{border-color:#48505840;background:#48505815}
+  @media(max-width:680px){.grid2,.toc{grid-template-columns:1fr;columns:1}h1{font-size:1.6rem}.archflow{flex-direction:column}.anode{width:100%}.aarr{transform:rotate(90deg)}}
+</style>
+</head>
+<body>
+<div class="wrap">
+
+  <header class="top">
+    <div class="kicker">SupaHuman × NZME · Tech Review</div>
+    <h1>OneRoof 智能搜索 · 技术总览</h1>
+    <p class="sub">面向新西兰房产门户 OneRoof 的语义搜索系统：用自然语言和图片找房，背后是 Generative AI + 向量检索。本页梳理已交付的全部模块、技术栈与<strong>技术选型理由</strong>，并标出每处的<strong>升级方向</strong>，供后续架构演进参考。</p>
+    <div class="meta">
+      <div><span class="v">4</span><span class="l">核心模块</span></div>
+      <div><span class="v">MCP</span><span class="l">对外协议</span></div>
+      <div><span class="v">文本 + 图片</span><span class="l">搜索模态</span></div>
+      <div><span class="v">GCP</span><span class="l">云平台</span></div>
+      <div><span class="v">自动评估</span><span class="l">质量保障</span></div>
+    </div>
+  </header>
+
+  <nav class="card">
+    <strong>目录</strong>
+    <div class="toc" style="margin-top:.6rem">
+      <a href="#overview">1. 系统是什么、解决什么问题</a>
+      <a href="#arch">2. 整体架构</a>
+      <a href="#mcp">3. 模块 A：搜索 MCP 服务</a>
+      <a href="#pipe">4. 模块 B：数据处理管线</a>
+      <a href="#eval">5. 模块 C：评估管线</a>
+      <a href="#web">6. 模块 D：演示 Web 应用</a>
+      <a href="#flows">7. 三条端到端流程</a>
+      <a href="#stack">8. 技术栈一览</a>
+      <a href="#decisions">9. 关键技术选型与理由</a>
+      <a href="#evolution">10. 迭代记录（已做的优化）</a>
+      <a href="#v2">11. 规模化演进方案（v2 目标架构）</a>
+      <a href="#v2-feedback" style="padding-left:1rem;font-size:.85rem">11.1 反馈与标签系统</a>
+      <a href="#v2-tagacc" style="padding-left:1rem;font-size:.85rem">11.2 tag 准确性</a>
+      <a href="#v2-cost" style="padding-left:1rem;font-size:.85rem">11.3 成本（token / BQ）</a>
+      <a href="#v2-scale" style="padding-left:1rem;font-size:.85rem">11.4 支撑 10 万在线</a>
+      <a href="#v2-pipe" style="padding-left:1rem;font-size:.85rem">11.5 Pipeline 稳定性</a>
+      <a href="#v2-roadmap" style="padding-left:1rem;font-size:.85rem">11.6 落地优先级</a>
+      <a href="#v2-docs" style="padding-left:1rem;font-size:.85rem">11.7 文档/权威数据（LIM/洪水区）</a>
+    </div>
+  </nav>
+
+  <!-- 1 -->
+  <h2 id="overview"><span class="n">01</span> 系统是什么、解决什么问题</h2>
+  <p>OneRoof 原本的房源搜索是<strong>关键词匹配</strong>：用户得知道准确的字段和措辞。这套系统把它升级为<strong>语义搜索</strong>——理解意图（"带海景的现代房子，奥克兰"），还支持<strong>上传图片找相似房源</strong>。</p>
+  <div class="grid2">
+    <div class="card">
+      <h3 style="margin-top:0">核心能力</h3>
+      <ul style="margin-bottom:0">
+        <li><strong>语义搜索</strong>：理解意图，不只匹配关键词</li>
+        <li><strong>图片搜索</strong>：上传一张图，找视觉相似的房源</li>
+        <li><strong>混合搜索</strong>：文本 + 图片加权融合排序</li>
+        <li><strong>实时入库</strong>：房源变更经 Pub/Sub 即时进索引</li>
+        <li><strong>自动评估</strong>：用 golden 数据集持续测搜索质量</li>
+      </ul>
+    </div>
+    <div class="card">
+      <h3 style="margin-top:0">交付形态</h3>
+      <p style="margin-bottom:.5rem">搜索能力通过 <strong>MCP（Model Context Protocol）</strong>对外暴露成标准工具，既能被 AI agent 调用，也能被 Web 前端调用。</p>
+      <p style="margin-bottom:0">配套一个聊天式 <strong>演示 Web</strong>（自然语言 + 图片搜房）和一套<strong>自动评估管线</strong>。</p>
+    </div>
+  </div>
+
+  <!-- 2 -->
+  <h2 id="arch"><span class="n">02</span> 整体架构</h2>
+  <p>四个<strong>解耦</strong>的模块，沿 GCP 一线搭建。搜索服务是核心，数据管线在后台持续喂数据，评估管线在旁边持续打分，Web 是对外门面。</p>
+  <div class="fig">
+    <svg viewBox="0 0 880 430" xmlns="http://www.w3.org/2000/svg" font-family="Inter,sans-serif">
+      <defs>
+        <marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto"><path d="M0 0 L10 5 L0 10z" fill="#484f58"/></marker>
+        <marker id="ag" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto"><path d="M0 0 L10 5 L0 10z" fill="#3fb950"/></marker>
+        <marker id="ab" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto"><path d="M0 0 L10 5 L0 10z" fill="#58a6ff"/></marker>
+      </defs>
+      <!-- user + web -->
+      <rect x="30" y="30" width="120" height="44" rx="6" fill="#161b22" stroke="#30363d"/>
+      <text x="90" y="57" text-anchor="middle" fill="#e6edf3" font-size="12">用户</text>
+      <rect x="30" y="110" width="120" height="54" rx="6" fill="#bc8cff15" stroke="#bc8cff"/>
+      <text x="90" y="132" text-anchor="middle" fill="#bc8cff" font-size="12" font-weight="600">Web 应用</text>
+      <text x="90" y="150" text-anchor="middle" fill="#8b949e" font-size="9">React + FastAPI</text>
+      <line x1="90" y1="74" x2="90" y2="108" stroke="#484f58" stroke-width="1.5" marker-end="url(#a)"/>
+      <text x="150" y="95" fill="#484f58" font-size="9">HTTP / SSE</text>
+
+      <!-- MCP -->
+      <line x1="152" y1="137" x2="230" y2="137" stroke="#58a6ff" stroke-width="1.6" marker-end="url(#ab)"/>
+      <text x="191" y="128" text-anchor="middle" fill="#58a6ff" font-size="9">MCP 协议</text>
+      <rect x="232" y="105" width="150" height="64" rx="6" fill="#58a6ff15" stroke="#58a6ff" stroke-width="2"/>
+      <text x="307" y="130" text-anchor="middle" fill="#58a6ff" font-size="13" font-weight="700">搜索 MCP 服务</text>
+      <text x="307" y="148" text-anchor="middle" fill="#8b949e" font-size="9">search() / fetch()</text>
+      <text x="307" y="161" text-anchor="middle" fill="#484f58" font-size="9">Cloud Run</text>
+
+      <!-- GCP box -->
+      <rect x="430" y="20" width="420" height="270" rx="10" fill="#3fb95008" stroke="#30363d" stroke-dasharray="5,4"/>
+      <text x="450" y="42" fill="#484f58" font-size="11" font-weight="700">Google Cloud</text>
+
+      <rect x="450" y="60" width="170" height="50" rx="6" fill="#58a6ff12" stroke="#58a6ff"/>
+      <text x="535" y="80" text-anchor="middle" fill="#58a6ff" font-size="11" font-weight="600">Vertex AI 向量检索</text>
+      <text x="535" y="96" text-anchor="middle" fill="#8b949e" font-size="9">Vector Search 索引</text>
+
+      <rect x="650" y="60" width="170" height="50" rx="6" fill="#3fb95012" stroke="#3fb950"/>
+      <text x="735" y="80" text-anchor="middle" fill="#3fb950" font-size="11" font-weight="600">BigQuery</text>
+      <text x="735" y="96" text-anchor="middle" fill="#8b949e" font-size="9">房源 + 图片 + 报告</text>
+
+      <rect x="450" y="135" width="170" height="50" rx="6" fill="#58a6ff12" stroke="#58a6ff"/>
+      <text x="535" y="155" text-anchor="middle" fill="#58a6ff" font-size="11" font-weight="600">Vertex AI 多模态</text>
+      <text x="535" y="171" text-anchor="middle" fill="#8b949e" font-size="9">Embedding + Gemini</text>
+
+      <rect x="650" y="135" width="170" height="50" rx="6" fill="#3fb95012" stroke="#3fb950"/>
+      <text x="735" y="155" text-anchor="middle" fill="#3fb950" font-size="11" font-weight="600">处理管线</text>
+      <text x="735" y="171" text-anchor="middle" fill="#8b949e" font-size="9">Cloud Run · 事件驱动</text>
+
+      <rect x="450" y="218" width="170" height="50" rx="6" fill="#d2992212" stroke="#d29922"/>
+      <text x="535" y="238" text-anchor="middle" fill="#d29922" font-size="11" font-weight="600">Pub/Sub</text>
+      <text x="535" y="254" text-anchor="middle" fill="#8b949e" font-size="9">房源变更事件</text>
+
+      <rect x="650" y="218" width="170" height="50" rx="6" fill="#d2992212" stroke="#d29922"/>
+      <text x="735" y="238" text-anchor="middle" fill="#d29922" font-size="11" font-weight="600">评估管线</text>
+      <text x="735" y="254" text-anchor="middle" fill="#8b949e" font-size="9">golden 集 · 质量打分</text>
+
+      <!-- MCP to vector/bq -->
+      <line x1="382" y1="128" x2="448" y2="85" stroke="#58a6ff" stroke-width="1.4" marker-end="url(#ab)"/>
+      <line x1="382" y1="145" x2="648" y2="85" stroke="#3fb950" stroke-width="1.2" marker-end="url(#ag)" opacity=".7"/>
+      <!-- pipeline flow -->
+      <line x1="535" y1="218" x2="535" y2="187" stroke="#484f58" stroke-width="1.3" marker-end="url(#a)"/>
+      <line x1="650" y1="160" x2="622" y2="160" stroke="#484f58" stroke-width="1.3"/>
+      <line x1="700" y1="135" x2="620" y2="92" stroke="#3fb950" stroke-width="1.2" marker-end="url(#ag)" opacity=".6"/>
+      <text x="600" y="205" fill="#484f58" font-size="8">事件→处理→嵌入→入库/索引</text>
+      <!-- eval to mcp -->
+      <line x1="650" y1="243" x2="383" y2="160" stroke="#d29922" stroke-width="1.2" stroke-dasharray="4,3" marker-end="url(#a)" opacity=".7"/>
+      <text x="470" y="300" fill="#d29922" font-size="9">评估管线反复调 search() 打分</text>
+
+      <text x="90" y="200" fill="#484f58" font-size="9">后端同时也是</text>
+      <text x="90" y="213" fill="#484f58" font-size="9">MCP Client</text>
+    </svg>
+    <div class="cap">用户 → Web（也是 MCP Client）→ 搜索 MCP 服务 → 向量检索 / BigQuery；后台处理管线持续入库，评估管线持续打分。</div>
+  </div>
+
+  <!-- 3 -->
+  <h2 id="mcp"><span class="n">03</span> 模块 A · 搜索 MCP 服务 <code>property_search_mcp/</code></h2>
+  <div class="card ac">
+    <span class="tag t-mcp">核心模块</span>
+    <p style="margin-bottom:.5rem">整个系统的"大脑"：用 <strong>MCP（Model Context Protocol）</strong>把搜索能力封装成两个标准工具，供 AI agent 和 Web 调用。</p>
+    <div>
+      <span class="pill">Python</span><span class="pill">Starlette</span><span class="pill">FastMCP</span><span class="pill">Streamable HTTP</span><span class="pill">Cloud Run</span>
+    </div>
+  </div>
+  <h3>两个工具</h3>
+  <table>
+    <tr><th>工具</th><th>作用</th><th>关键逻辑</th></tr>
+    <tr><td><code>search()</code></td><td>语义搜索（文本 / 图片 / 混合）+ 过滤</td><td>生成 embedding → 向量库 restrict 预过滤（region/suburb/类型）→ 向量检索 → 文本+图片用 <strong>RRF 融合</strong> → <code>price_max</code> 后过滤</td></tr>
+    <tr><td><code>fetch()</code></td><td>按 listing ID 取完整房源详情</td><td>查 BigQuery，返回全部字段 + 图片 URL</td></tr>
+  </table>
+  <h3>搜索的四种输入组合</h3>
+  <table>
+    <tr><th>文本</th><th>图片</th><th>行为</th></tr>
+    <tr><td>无</td><td>无</td><td>默认用 "property" 兜底查询</td></tr>
+    <tr><td>有</td><td>无</td><td>纯文本 embedding 检索</td></tr>
+    <tr><td>无</td><td>有</td><td>纯图片 embedding 检索</td></tr>
+    <tr><td>有</td><td>有</td><td>两路都检索，<strong>RRF 加权融合（文本 0.7 / 图片 0.3）</strong>，取 top 5</td></tr>
+  </table>
+  <div class="callout"><strong>Embedding：</strong>用 Vertex AI <code>multimodalembedding@001</code>，文本和图片映射到<strong>同一个 1408 维空间</strong>——这正是图片和文字能混合检索的前提。图片走 base64 → 临时文件 → Vertex（其 API 需要文件路径）。</div>
+
+  <!-- 4 -->
+  <h2 id="pipe"><span class="n">04</span> 模块 B · 数据处理管线 <code>processing_pipeline/</code></h2>
+  <div class="card" style="border-left:3px solid var(--gn)">
+    <span class="tag t-pipe">事件驱动</span>
+    <p style="margin-bottom:.5rem">房源数据的入口：监听 Pub/Sub 房源变更，抽取元数据、生成多模态 embedding，更新 BigQuery 和向量索引。</p>
+    <div>
+      <span class="pill">Pub/Sub</span><span class="pill">Cloud Run</span><span class="pill">multimodalembedding@001</span><span class="pill">Gemini 2.5 Flash</span><span class="pill">BigQuery</span><span class="pill">Vector Search</span>
+    </div>
+  </div>
+  <p style="font-size:.85rem;color:var(--dim);margin-top:1.2rem">↓ 以下流程图复刻自 Web demo 的 <strong>Pipeline</strong> 标签页（<code>ArchitectureFlow.tsx</code> / <code>PipelineOperationFlows.tsx</code>）</p>
+
+  <h3>处理架构（端到端）</h3>
+  <div class="archflow">
+    <div class="anode a-b"><div class="t">OneRoof CMS</div><div class="d">房源数据源</div></div>
+    <span class="aarr">→</span>
+    <div class="anode a-y"><div class="t">Cloud Pub/Sub</div><div class="d">异步消息队列</div></div>
+    <span class="aarr">→</span>
+    <div class="anode a-g"><div class="t">5 Workers</div><div class="d">Cloud Run 并行处理</div></div>
+    <span class="aarr">→</span>
+    <div class="anode a-pu"><div class="t">Gemini Flash</div><div class="d">多模态图片理解</div></div>
+    <span class="aarr">→</span>
+    <div class="anode a-in"><div class="t">Vertex Embedding</div><div class="d">多模态嵌入 1408 维</div></div>
+    <span class="aarr">→</span>
+    <div class="anode a-or"><div class="t">BigQuery + Vector Search</div><div class="d">存储 & 语义检索索引</div></div>
+  </div>
+  <div class="grid2" style="margin-top:.5rem">
+    <div class="card" style="padding:1rem"><h3 style="margin:0 0 .3rem;font-size:.95rem">图片处理</h3><p style="font-size:.82rem;margin:0">Gemini Flash 分析每张房源图，生成描述、房间分类、特征抽取。</p></div>
+    <div class="card" style="padding:1rem"><h3 style="margin:0 0 .3rem;font-size:.95rem">多模态嵌入</h3><p style="font-size:.82rem;margin:0">Vertex AI 从图片和文本生成 1408 维向量，支持跨模态语义检索。</p></div>
+  </div>
+  <div class="card" style="padding:1rem;margin-top:1rem"><h3 style="margin:0 0 .3rem;font-size:.95rem">混合检索</h3><p style="font-size:.82rem;margin:0">Vector Search 支持按图片相似度或自然语言描述检索，并叠加元数据过滤。</p></div>
+
+  <h3>操作流程（每条房源消息怎么处理）</h3>
+  <p style="font-size:.85rem">5 个 worker、单条消息内最多 10 个图片 AI 任务并发、靠 composite hash 做去重（dedup）。</p>
+
+  <!-- Flow 1: Insert -->
+  <div class="flow flow-g">
+    <div class="ft">① New / Re-list（新建 / 重新上架，Insert）</div>
+    <div class="fd">首次上架，或同 hash 但有待删除记录的重新上架。校验后由 dedup 决定路径：全新→直接插入；重新上架→先取消待删除。随后房源元数据写 BQ，每张图并行（最多 10 并发）过 Gemini + Vertex，结果批量写入 BQ 和 Vector Search。</div>
+    <div class="frow">
+      <div class="fn"><div class="t">Pub/Sub</div><div class="d">收消息</div></div><span class="fa">→</span>
+      <div class="fn"><div class="t">Schema</div><div class="d">校验 23 字段</div></div><span class="fa">→</span>
+      <div class="fbr-wrap">
+        <div class="fcond">Dedup 检查</div>
+        <div class="fbr br-g"><span class="bl">全新</span><div class="fn"><div class="t">Insert</div><div class="d">无已有记录</div></div></div>
+        <div class="fbr br-b"><span class="bl">重新上架</span><div class="fn"><div class="t">Cancel Delete</div><div class="d">移除 pending</div></div></div>
+      </div><span class="fa">→</span>
+      <div class="fn"><div class="t">Insert Property</div><div class="d">元数据→BQ</div></div><span class="fa">→</span>
+      <div class="fpar"><span class="pl">每张图 ×N（10 并发）</span>
+        <div class="fn"><div class="t">Gemini Flash</div><div class="d">抽取描述</div></div>
+        <div class="fn"><div class="t">Vertex Embed</div><div class="d">1408 维向量</div></div>
+      </div><span class="fa">→</span>
+      <div class="fpar"><span class="pl">批量写结果</span>
+        <div class="fn"><div class="t">Images→BQ</div><div class="d">批量插行</div></div>
+        <div class="fn"><div class="t">Upload VS</div><div class="d">数据点+restrict</div></div>
+      </div><span class="fa">→</span>
+      <div class="fn"><div class="t">ACK</div><div class="d">完成</div></div>
+    </div>
+  </div>
+
+  <!-- Flow 2: Update -->
+  <div class="flow flow-y">
+    <div class="ft">② Update Listing（更新，Upsert）</div>
+    <div class="fd">已存在的房源、composite hash 变了。取当前状态，把图片 diff 成 未变 / 新增 / 删除，先 upsert 房源行（删旧→插新），再并行处理三类图片。</div>
+    <div class="frow">
+      <div class="fn"><div class="t">Pub/Sub</div><div class="d">收消息</div></div><span class="fa">→</span>
+      <div class="fn"><div class="t">Schema</div><div class="d">校验字段</div></div><span class="fa">→</span>
+      <div class="fn"><div class="t">Dedup 检查</div><div class="d">hash 不同→upsert</div></div><span class="fa">→</span>
+      <div class="fn"><div class="t">Fetch State</div><div class="d">现有 props+图片</div></div><span class="fa">→</span>
+      <div class="fn"><div class="t">Upsert Property</div><div class="d">删旧→插新</div></div><span class="fa">→</span>
+      <div class="fbr-wrap">
+        <div class="fcond">图片 diff</div>
+        <div class="fbr br-g"><span class="bl">新增</span><div class="fn"><div class="t">Gemini+Embed</div><div class="d">抽描述+1408维</div></div><span class="fa">→</span><div class="fn"><div class="t">BQ+VS</div><div class="d">批量写入</div></div></div>
+        <div class="fbr br-r"><span class="bl">删除</span><div class="fn"><div class="t">BQ Delete</div><div class="d">图片行</div></div><span class="fa">→</span><div class="fn"><div class="t">VS Delete</div><div class="d">移除 #img</div></div></div>
+        <div class="fbr br-b"><span class="bl">未变</span><div class="fn"><div class="t">VS Update</div><div class="d">restrict 变了才刷新</div></div></div>
+      </div><span class="fa">→</span>
+      <div class="fn"><div class="t">ACK</div><div class="d">完成</div></div>
+    </div>
+  </div>
+
+  <!-- Flow 3: Delete -->
+  <div class="flow flow-r">
+    <div class="ft">③ Delete Listing（删除，Remove）</div>
+    <div class="fd">publishStatus 为 Offline / Deleted。校验存在性，<strong>立即</strong>从 Vector Search 移除（实时），并把 BQ 清理记到 pending_deletes 延后做（避开 streaming buffer 限制）。若之后同 hash 再来→走 Insert 流程的"重新上架"。</div>
+    <div class="frow">
+      <div class="fn"><div class="t">Pub/Sub</div><div class="d">收消息</div></div><span class="fa">→</span>
+      <div class="fn"><div class="t">Schema</div><div class="d">校验 id+status</div></div><span class="fa">→</span>
+      <div class="fbr-wrap">
+        <div class="fcond">BQ 中存在？</div>
+        <div class="fbr br-r"><span class="bl">是</span><div class="fn"><div class="t">Fetch URLs</div><div class="d">取图片 GCS URL</div></div><span class="fa">→</span><div class="fn"><div class="t">VS Delete</div><div class="d">移除 #img+#txt</div></div><span class="fa">→</span><div class="fn"><div class="t">Pending Delete</div><div class="d">记 pending_deletes</div></div></div>
+        <div class="fbr br-m"><span class="bl">否</span><div class="fn"><div class="t">Skip</div><div class="d">已不存在</div></div></div>
+      </div><span class="fa">→</span>
+      <div class="fn"><div class="t">ACK</div><div class="d">完成</div></div>
+    </div>
+  </div>
+
+  <!-- Flow 4: Monthly Cleanup -->
+  <div class="flow flow-p">
+    <div class="ft">④ Monthly Cleanup（每月定时清理）</div>
+    <div class="fd">定时脚本 <code>bq_monthly_cleanup.py</code> 处理 pending_deletes 表：区分"整条房源删除"和"仅图片删除"，批量从 BQ properties + property_images 删行，再清空 pending_deletes 记录。支持 <code>--dry-run</code> 和 <code>--limit</code>。</div>
+    <div class="frow">
+      <div class="fn"><div class="t">Cron 触发</div><div class="d">每月调度</div></div><span class="fa">→</span>
+      <div class="fn"><div class="t">Fetch Pending</div><div class="d">查 pending_deletes</div></div><span class="fa">→</span>
+      <div class="fbr-wrap">
+        <div class="fcond">删除类型？</div>
+        <div class="fbr br-r"><span class="bl">整条</span><div class="fn"><div class="t">Images BQ</div><div class="d">删 property_images</div></div><span class="fa">→</span><div class="fn"><div class="t">Props BQ</div><div class="d">删 properties</div></div></div>
+        <div class="fbr br-y"><span class="bl">仅图片</span><div class="fn"><div class="t">BQ Delete</div><div class="d">删指定图片行</div></div></div>
+      </div><span class="fa">→</span>
+      <div class="fn"><div class="t">Cleanup</div><div class="d">清 pending_deletes</div></div><span class="fa">→</span>
+      <div class="fn"><div class="t">Done</div><div class="d">记日志</div></div>
+    </div>
+  </div>
+
+  <div class="callout"><strong>为什么事件驱动 + 延迟删除：</strong>房源高频变更，事件驱动让"改一条更新一条"实时生效，且与在线搜索解耦。删除时<strong>先实时摘掉向量索引</strong>（用户立刻搜不到），BQ 的物理删除<strong>攒到每月批量做</strong>——既绕开 BigQuery streaming buffer 不能即时删的限制，又给"重新上架"留了恢复窗口。</div>
+
+  <h3>数据模型与索引设置（具体 detail）</h3>
+  <p><strong>BigQuery 数据集 <code>property_search</code></strong>，主要 4 张表 + 评估 2 张表：</p>
+  <table>
+    <tr><th>表</th><th>存什么</th><th>关键字段 / 设置</th></tr>
+    <tr><td><code>properties</code></td><td>房源元数据（一房一行）</td><td>主键 <code>listing_id</code>；价格 <code>price/searchPrice</code>；位置 <code>region/district/suburb</code> + 经纬度 <code>LocationX/Y</code>；规格 <code>bedrooms/bathrooms/carspaces/FloorArea/LandArea/yearBuilt</code>；类型 <code>property_type/propertyCategoryDes/ownershipType/selling_method</code>；<code>composite_key_hash</code>（去重）；<code>school_names</code>。<strong>聚簇 cluster：region, property_type, bedrooms</strong></td></tr>
+    <tr><td><code>property_images</code></td><td>每张图的描述、向量、处理日志</td><td>主键 <code>image_id</code>（=listing_id_序号）+ 外键 <code>listing_id</code>；<code>gcs_url</code>；<code>llm_description</code>（Gemini）；<strong><code>text_embedding</code> / <code>image_embedding</code>（FLOAT REPEATED，1408 维，存在 BQ 里）</strong>；<code>vector_search_id</code>；以及<strong>每图成本/延迟日志</strong>（<code>gemini_cost_usd / embedding_cost_usd / *_latency_sec / retry_count_*</code>）</td></tr>
+    <tr><td><code>pending_deletes</code></td><td>待删除记录（延迟删除用）</td><td>记整条删除 / 仅图片删除，月度清理脚本消费</td></tr>
+    <tr><td><code>golden_semantic_dataset</code> / <code>evaluation_results</code></td><td>评估管线</td><td>golden 查询集 + 历次评估指标报告</td></tr>
+  </table>
+
+  <p><strong>Vertex AI Vector Search 索引</strong>：维度 1408，deployed index <code>oneroof_property_search_index_v2</code>。检索时支持的 restrict 命名空间：</p>
+  <table>
+    <tr><th>类型</th><th>namespace</th><th>说明</th></tr>
+    <tr><td>类别（精确匹配）</td><td><code>region</code> / <code>district</code> / <code>suburb</code> / <code>propertyCategoryDes</code> / <code>selling_method</code> / <code>ownershipType</code></td><td>预过滤，缩小检索范围</td></tr>
+    <tr><td>数值（单方向 ≥）</td><td><code>searchPrice</code> / <code>bedrooms</code> / <code>bathrooms</code></td><td>只支持 GREATER_EQUAL；<code>price_max</code> 因此只能后过滤</td></tr>
+  </table>
+
+  <div class="callout warn"><strong>两处现状值得 review（直接关系 BQ 成本，见 <a href="#v2-cost" style="color:var(--ac)">§11.3</a>）：</strong>
+    <br>① <strong>embedding 同时存在 BQ（<code>property_images</code>）和向量库</strong>——重复存储，且 1408 维向量让 BQ 行很"重"，任何 <code>SELECT *</code> 都会扫进海量向量字节，烧钱。建议：BQ 里的 embedding 列按需才查，或拆到单独表/不入 BQ。
+    <br>② <strong><code>properties</code> 只聚簇（cluster）没分区（partition）</strong>——补一个按时间（如 <code>updateat</code>）的分区能进一步砍扫描量。
+  </div>
+
+  <!-- 5 -->
+  <h2 id="eval"><span class="n">05</span> 模块 C · 评估管线 <code>evaluation_pipeline/</code></h2>
+  <div class="card" style="border-left:3px solid var(--or)">
+    <span class="tag t-eval">质量保障</span>
+    <p style="margin-bottom:.5rem">搜索质量的"持续体检"：拿一组 <strong>golden 数据集</strong>（已知好的查询→应命中的房源 ID）反复跑搜索，算指标、出报告。</p>
+    <div>
+      <span class="pill">FastAPI</span><span class="pill">golden dataset</span><span class="pill">Precision / Recall / MRR</span><span class="pill">BigQuery 报告</span><span class="pill">Vertex Eval</span>
+    </div>
+  </div>
+  <ul>
+    <li><strong>流程</strong>（<code>run_evaluation()</code>）：加载 golden 集 → 对每条查询调 MCP <code>search()</code> → 对比返回 vs 期望 ID → 算指标 → 报告存 BigQuery</li>
+    <li><strong>指标</strong>：精度（Precision）、召回（Recall）、MRR（平均倒数排名）</li>
+    <li><strong>用途</strong>：每次改切块/嵌入/融合权重/版本，跑一遍对比，<strong>用数据而不是感觉判断有没有变好</strong></li>
+  </ul>
+  <div class="callout warn"><strong>为什么必须有：</strong>搜索质量是这类系统的命根子，且改动（换嵌入模型、调权重、改过滤）很容易"按下葫芦浮起瓢"。没有自动评估，每次升级都是赌博。</div>
+
+  <!-- 6 -->
+  <h2 id="web"><span class="n">06</span> 模块 D · 演示 Web 应用 <code>web/</code></h2>
+  <div class="card" style="border-left:3px solid var(--pu)">
+    <span class="tag t-web">对外门面 / Demo</span>
+    <p style="margin-bottom:.5rem">聊天式搜房界面：自然语言 + 图片，流式返回，结果以房源卡片展示。后端作为 <strong>MCP Client</strong>，由 <strong>GPT-4o function calling</strong> 决定何时、怎么调搜索工具。</p>
+    <div>
+      <span class="pill">React + Vite</span><span class="pill">Tailwind</span><span class="pill">FastAPI</span><span class="pill">SSE 流式</span><span class="pill">GPT-4o function calling</span><span class="pill">MCP Client</span>
+    </div>
+  </div>
+  <div class="grid2">
+    <div class="card"><h3 style="margin-top:0">前端</h3><ul style="margin-bottom:0">
+      <li>自然语言搜索 + 图片上传</li>
+      <li>SSE 流式响应、房源卡片</li>
+      <li>暗/亮主题、系统信息弹窗</li>
+      <li>评估 tab（跑/看搜索质量测试）</li>
+      <li>处理管线状态与控制</li>
+    </ul></div>
+    <div class="card"><h3 style="margin-top:0">后端（FastAPI）</h3><ul style="margin-bottom:0">
+      <li><code>/chat</code>：SSE 聊天 + 搜索</li>
+      <li><code>/eval/*</code>：评估管线代理</li>
+      <li><code>/pipeline/*</code>：处理管线控制</li>
+      <li><strong>位置自动归一</strong>（<code>location_tree.json</code> + 模糊匹配）：把用户说的地名对到 region/district/suburb 过滤项</li>
+    </ul></div>
+  </div>
+
+  <h3>AI 是怎么工作的：GPT-4o 编排循环</h3>
+  <p>后端不是把用户原话直接丢给搜索。它跑一个由 system prompt 驱动的 <strong>agent 循环</strong>：先理解意图，把自然语言<strong>翻译成结构化参数</strong>，再决定调哪个工具。模型手上有 3 个工具：</p>
+  <table>
+    <tr><th>工具</th><th>作用</th></tr>
+    <tr><td><code>resolve_location</code></td><td>把口语地名/拼写错误对到数据库里正确的 region/district/suburb（如 "Albeny"→"Albany"，模糊匹配）。搜索前每个地名都先过它。</td></tr>
+    <tr><td><code>resolve_address</code></td><td>街道地址 → 经纬度（走 Nominatim/OSM 地理编码）。返回 lat/long 给 search 做<strong>半径就近搜索</strong>。</td></tr>
+    <tr><td><code>search</code></td><td>真正的语义搜索（调 MCP）。参数含 semantic_query、image、region/district/suburb、<strong>lat/long/radius_km</strong>、price/bedrooms/bathrooms/carspaces/year/area 等区间过滤。</td></tr>
+  </table>
+
+  <div class="flow flow-p">
+    <div class="ft">编排流程（每次提问）</div>
+    <div class="fd">理解 → 定位（按地名/地址/无分三路）→ 把其余需求拆成结构化过滤项 + semantic_query → 调 search → 流式返回 + 房源卡片。遇到模糊/主观需求会先反问澄清。</div>
+    <div class="frow">
+      <div class="fn"><div class="t">用户输入</div><div class="d">自然语言/图片</div></div><span class="fa">→</span>
+      <div class="fn"><div class="t">理解意图</div><div class="d">GPT-4o</div></div><span class="fa">→</span>
+      <div class="fbr-wrap">
+        <div class="fcond">定位类型</div>
+        <div class="fbr br-b"><span class="bl">地名</span><div class="fn"><div class="t">resolve_location</div><div class="d">→region/district/suburb</div></div></div>
+        <div class="fbr br-g"><span class="bl">街道地址</span><div class="fn"><div class="t">resolve_address</div><div class="d">→经纬度+半径</div></div></div>
+        <div class="fbr br-m"><span class="bl">无</span><div class="fn"><div class="t">跳过</div><div class="d">不加位置过滤</div></div></div>
+      </div><span class="fa">→</span>
+      <div class="fn"><div class="t">拆解参数</div><div class="d">过滤项 + semantic_query</div></div><span class="fa">→</span>
+      <div class="fn"><div class="t">search</div><div class="d">调 MCP 工具</div></div><span class="fa">→</span>
+      <div class="fn"><div class="t">流式返回</div><div class="d">SSE + 房源卡片</div></div>
+    </div>
+  </div>
+
+  <div class="callout"><strong>一条关键规则（决定召回质量）：</strong>结构化数据（价格、卧室、位置）一律进<strong>过滤项</strong>；<code>semantic_query</code> <strong>只放描述性词</strong>（"pool"、"ocean view"、"modern"）。因为 semantic_query 是拿去匹配<strong>图片 embedding 和照片描述</strong>的——把"奥克兰""3 室"塞进去只会污染语义检索。地址搜索时只用 region + 经纬度 + 半径，不叠加 suburb/district（太死，邻近房源常挂在不同 suburb 下）。</div>
+  <div class="callout"><strong>会反问澄清，而不是瞎猜：</strong>遇到主观/模糊需求（"dog-friendly""good investment"），模型给 2–4 个可搜索的具体选项让用户选（如 dog-friendly → 大后院 / 临公园 2km 内 / 大地块），用户选完再翻成过滤项搜索。</div>
+
+  <h3>后端搜索结果怎么合成与加权</h3>
+  <p>注意<strong>两层分工</strong>：上面的 Web 编排层（GPT-4o）只负责"<strong>把自然语言翻译成 search() 的参数、决定何时调</strong>"；真正的向量检索和<strong>结果加权合成在 MCP 搜索服务层</strong>（见 <a href="#mcp" style="color:var(--ac)">§3</a>），Web 层不重新排序。</p>
+  <table>
+    <tr><th>步骤</th><th>怎么合成 / 加权</th></tr>
+    <tr><td>① 双路检索</td><td>文本走文本 embedding、图片走图片 embedding，各自在向量库做近邻检索（带 region/suburb/类型/数值 restrict 预过滤）</td></tr>
+    <tr><td>② 加权融合</td><td>两路都有时用 <strong>RRF 倒数排名融合</strong>：只看排名位置（不看绝对分数，量纲不同），<strong>文本权重 0.7 / 图片权重 0.3</strong>，按 listing 合并去重</td></tr>
+    <tr><td>③ 后过滤</td><td><code>price_max</code> 和 geo（经纬度+radius_km）作为<strong>后过滤</strong>（向量库的数值 restrict 只支持单方向比较）</td></tr>
+    <tr><td>④ 截断</td><td>取 <strong>top 5</strong> 返回；Web 层拿到后流式渲染成房源卡片</td></tr>
+  </table>
+  <div class="callout warn"><strong>为什么 0.7/0.3 这个权重值得 review：</strong>它是<strong>固定经验值</strong>，写死在 MCP 的 <code>formatters.py</code>。不同查询（纯找图 vs 文字为主）最优权重不同——这是 v2（<a href="#v2-roadmap" style="color:var(--ac)">§11.6 P2</a>）建议改成可调 / 学习型 rerank 的原因。</div>
+
+  <!-- 7 -->
+  <h2 id="flows"><span class="n">07</span> 三条端到端流程</h2>
+  <table>
+    <tr><th>流程</th><th>触发</th><th>路径</th></tr>
+    <tr><td><strong>① 在线搜索</strong></td><td>用户在 Web 提问/传图</td><td>前端 → FastAPI（<code>/chat</code> SSE）→ GPT-4o 判断要搜索 → function call → MCP Client 调 <code>search()</code> → 向量检索 → 结果回流式 → 房源卡片</td></tr>
+    <tr><td><strong>② 数据入库</strong></td><td>房源变更</td><td>Pub/Sub → 处理管线 → Gemini 抽取元数据 + 生成 embedding → 写 BigQuery + 更新 Vector Search 索引</td></tr>
+    <tr><td><strong>③ 质量评估</strong></td><td>手动 / 版本发布</td><td>评估管线加载 golden 集 → 逐条调 <code>search()</code> → 比对期望 ID → 算 P/R/MRR → 报告入 BigQuery，Web eval tab 可看</td></tr>
+  </table>
+
+  <!-- 8 -->
+  <h2 id="stack"><span class="n">08</span> 技术栈一览</h2>
+  <table>
+    <tr><th>层</th><th>技术</th><th>用在哪</th></tr>
+    <tr><td>对外协议</td><td>MCP（FastMCP）+ Streamable HTTP</td><td>搜索服务对 agent / Web 暴露工具</td></tr>
+    <tr><td>嵌入 / 生成</td><td>Vertex AI <code>multimodalembedding@001</code>（1408 维）、Gemini 2.5 Flash</td><td>文本+图片嵌入、元数据抽取</td></tr>
+    <tr><td>向量检索</td><td>Vertex AI Vector Search（托管 ANN）</td><td>语义检索 + restrict 过滤</td></tr>
+    <tr><td>存储</td><td>BigQuery</td><td>房源/图片真源、评估报告</td></tr>
+    <tr><td>编排（Web）</td><td>OpenAI GPT-4o function calling</td><td>判断何时调搜索、组织回答</td></tr>
+    <tr><td>消息</td><td>Cloud Pub/Sub</td><td>房源变更事件</td></tr>
+    <tr><td>运行时</td><td>Cloud Run（serverless）</td><td>MCP 服务、处理管线、评估管线</td></tr>
+    <tr><td>后端语言</td><td>Python 3.13、FastAPI / Starlette</td><td>各服务</td></tr>
+    <tr><td>前端</td><td>React + Vite + Tailwind</td><td>演示 Web</td></tr>
+    <tr><td>CI/CD</td><td>Bitbucket Pipelines + WIF（Workload Identity Federation）</td><td>免密钥部署到 GCP</td></tr>
+  </table>
+
+  <!-- 9 -->
+  <h2 id="decisions"><span class="n">09</span> 关键技术选型与理由</h2>
+  <p>每条记录"<strong>选了什么 / 为什么 / 局限</strong>"，升级时重点看这些权衡是否还成立。</p>
+
+  <div class="card">
+    <h3 style="margin-top:0">① 用 MCP 暴露搜索能力</h3>
+    <p><strong>为什么：</strong>把搜索封成标准工具，AI agent 和 Web 都能用同一套接口，不绑死单一前端。<strong>Streamable HTTP 而非 SSE</strong>——SSE 的 ASGI 调用约定和 Cloud Run 的代理/负载均衡不兼容，Streamable HTTP 是 Google 对 Cloud Run 的推荐传输。</p>
+    <p style="margin-bottom:0"><strong>局限：</strong>MCP 还年轻、生态在动；当前工具粒度较粗（search/fetch）。</p>
+    <div class="up"><span class="label">升级方向：</span>工具鉴权（已留 <code>MCP_API_KEY</code>）、工具版本化、更细粒度工具（如"按相似房源"、"按通勤时间"）。</div>
+  </div>
+
+  <div class="card">
+    <h3 style="margin-top:0">② Vertex AI 多模态嵌入（1408 维）</h3>
+    <p><strong>为什么：</strong>文本和图片进<strong>同一个向量空间</strong>，才能做混合检索；托管模型省去自建嵌入服务。</p>
+    <p style="margin-bottom:0"><strong>局限：</strong>模型固定、维度高（存储/检索成本）；非领域微调，房产专有语义可能不够准。</p>
+    <div class="up"><span class="label">升级方向：</span>评估更新的嵌入模型、维度裁剪降本、或在房产数据上做领域适配；用评估管线量化收益再换。</div>
+  </div>
+
+  <div class="card">
+    <h3 style="margin-top:0">③ Vertex AI Vector Search（托管 ANN）</h3>
+    <p><strong>为什么：</strong>托管、可扩展、和 GCP 栈无缝；用 restrict 做类别/数值预过滤。</p>
+    <p style="margin-bottom:0"><strong>局限：</strong>数值 restrict <strong>只支持单方向比较</strong>，所以 <code>price_max</code> 只能<strong>后过滤</strong>（可能压缩有效结果数）；纯向量召回对精确词（地址、型号）偏弱。</p>
+    <div class="up"><span class="label">升级方向：</span>引入关键词检索（BM25）做 <strong>Hybrid</strong> 补精确匹配；加 rerank 精排；评估 price 区间过滤的更优方案。</div>
+  </div>
+
+  <div class="card">
+    <h3 style="margin-top:0">④ RRF 倒数排名融合（文本 0.7 / 图片 0.3）</h3>
+    <p><strong>为什么：</strong>文本和图片的相似度分数<strong>量纲不同</strong>，直接加会被某一路主导；RRF 只看排名位置，融合更公平。</p>
+    <p style="margin-bottom:0"><strong>局限：</strong>0.7/0.3 是<strong>固定经验权重</strong>，未必对所有查询最优。</p>
+    <div class="up"><span class="label">升级方向：</span>按查询类型动态调权重，或用学习型 rerank 替代固定融合。</div>
+  </div>
+
+  <div class="card">
+    <h3 style="margin-top:0">⑤ BigQuery 作真源 + fetch</h3>
+    <p><strong>为什么：</strong>便宜、可分析、和入库/评估管线天然打通；向量库只存向量+少量 restrict 字段，详情回 BigQuery 取。</p>
+    <p style="margin-bottom:0"><strong>局限：</strong>BigQuery 面向分析，单条 fetch 的<strong>在线延迟</strong>不如 KV 存储。</p>
+    <div class="up"><span class="label">升级方向：</span>热数据加一层缓存 / 低延迟存储（如 Firestore/Redis）专供在线 fetch。</div>
+  </div>
+
+  <div class="card">
+    <h3 style="margin-top:0">⑥ 处理管线用 Gemini 2.5 Flash 抽元数据 + 事件驱动</h3>
+    <p><strong>为什么：</strong>Flash 便宜快，适合大批量元数据抽取；Pub/Sub 事件驱动实现实时、解耦入库。</p>
+    <p style="margin-bottom:0"><strong>局限：</strong>逐条处理在<strong>批量回填/重建索引</strong>时效率一般；schema 演进需要小心。</p>
+    <div class="up"><span class="label">升级方向：</span>补一条批处理路径做全量重嵌入；嵌入版本号管理，便于灰度切换模型。</div>
+  </div>
+
+  <div class="card">
+    <h3 style="margin-top:0">⑦ Web 后端用 GPT-4o function calling 编排</h3>
+    <p><strong>为什么：</strong>让 LLM 自己判断"要不要搜、怎么填参数"，对话体验自然；配合<strong>位置自动归一</strong>把口语地名对到结构化过滤项。</p>
+    <p style="margin-bottom:0"><strong>局限（值得 review）：</strong>检索/嵌入全在 <strong>Google 栈</strong>，编排却用 <strong>OpenAI</strong>——<strong>跨云依赖</strong>，多一个供应商、多一处成本与合规面。</p>
+    <div class="up"><span class="label">升级方向：</span>评估把编排也切到 Gemini，统一到 GCP 一栈，减少跨云依赖；或保留 OpenAI 但抽象出可替换的 LLM 层。</div>
+  </div>
+
+  <div class="card">
+    <h3 style="margin-top:0">⑧ Cloud Run + Bitbucket WIF + 懒加载客户端</h3>
+    <p><strong>为什么：</strong>serverless 按量计费、零运维扩缩；WIF 免长期密钥更安全；GCP 客户端<strong>首次使用才初始化</strong>，缩短冷启动。</p>
+    <p style="margin-bottom:0"><strong>局限：</strong>冷启动对低频流量仍有延迟尖刺。</p>
+    <div class="up"><span class="label">升级方向：</span>对延迟敏感的服务设最小实例数 / 预热。</div>
+  </div>
+
+  <!-- 10 -->
+  <h2 id="evolution"><span class="n">10</span> 迭代记录（已做的优化）</h2>
+  <p>从 <code>docs/plans/</code> 看到的已落地优化，反映系统在真实数据上踩过的坑：</p>
+  <table>
+    <tr><th>优化</th><th>解决的问题</th></tr>
+    <tr><td>向量检索按 listing 去重</td><td>同一房源多图导致结果重复，按 listing_id 去重</td></tr>
+    <tr><td>图片搜索优化 + 文本过滤</td><td>提升图片检索相关性，图片搜索也能叠加文本/类别过滤</td></tr>
+    <tr><td>embedding 类型 restrict</td><td>区分文本/图片数据点，避免互相干扰</td></tr>
+    <tr><td>移除基于 ID 的指标 / 移除冗余文本数据点</td><td>清理评估指标和索引中的噪声</td></tr>
+    <tr><td>位置自动归一（location auto-refine）</td><td>用户口语地名对齐到 region/district/suburb，提升过滤命中</td></tr>
+    <tr><td>评估 demo tab / 管线测试功能</td><td>把评估和管线控制做进 Web，便于回归和演示</td></tr>
+  </table>
+
+  <!-- 11 -->
+  <h2 id="v2"><span class="n">11</span> 规模化演进方案（v2 目标架构）</h2>
+  <p>这一节是<strong>一套完整的 v2 方案</strong>，回答五个核心诉求：① 加反馈系统并把 tagging 注入 prompt；② tag 多了怎么保准确；③ 怎么压低 token 成本；④ 怎么支撑 10 万人同时在线；⑤ 数据增长后 pipeline 的稳定性与 BigQuery 低消费。这些不是逐点打补丁，而是围绕"<strong>反馈闭环 + 分层缓存 + 成本治理</strong>"重新组织的一张图。</p>
+
+  <!-- 11.1 module E -->
+  <h3 id="v2-feedback">11.1　新增模块 E · 反馈与标签系统（Feedback &amp; Tagging）</h3>
+  <p>这是 v2 的地基，由<strong>两条不同的反馈环</strong>组成——一条扩充系统"<strong>能回答什么</strong>"（离线、能力），一条度量"<strong>回答得好不好</strong>"（在线、质量）。别混为一谈。</p>
+
+  <div class="card" style="border-left:3px solid var(--pk)">
+    <span class="tag" style="background:#f778ba20;color:var(--pk)">新增模块</span>
+    <div><span class="pill">/feedback 端点</span><span class="pill">BigQuery feedback 表</span><span class="pill">受控标签 taxonomy</span><span class="pill">tag 分类器</span><span class="pill">回流 eval golden</span></div>
+  </div>
+
+  <div class="flow flow-y">
+    <div class="ft">反馈一 · 离线问题挖掘 → 标签/元数据扩充（每月跑一次）</div>
+    <div class="fd">这是<strong>已经做过</strong>的一轮：上线一个月后，把真实用户问得最多的问题归类，发现现有 metadata 答不了哪些问题，据此扩充标签，并在入库时给图片打上新 tag——让系统"<strong>能回答的问题</strong>"变多。</div>
+    <div class="frow">
+      <div class="fn"><div class="t">运行 1 个月</div><div class="d">积累真实提问</div></div><span class="fa">→</span>
+      <div class="fn"><div class="t">Top 10,000 问题</div><div class="d">最常被问</div></div><span class="fa">→</span>
+      <div class="fn"><div class="t">归类</div><div class="d">聚类去重</div></div><span class="fa">→</span>
+      <div class="fn"><div class="t">46 个代表问题</div><div class="d">问题类型</div></div><span class="fa">→</span>
+      <div class="fn"><div class="t">映射到数据</div><div class="d">每类要查哪些 DB 数据组合</div></div><span class="fa">→</span>
+      <div class="fn"><div class="t">扩充 metadata</div><div class="d">18 → 30 种</div></div><span class="fa">→</span>
+      <div class="fn"><div class="t">入库打 tag</div><div class="d">给图片/房源标注</div></div><span class="fa">→</span>
+      <div class="fn"><div class="t">问题可检索</div><div class="d">新维度上线</div></div>
+    </div>
+  </div>
+
+  <div class="fig">
+    <svg viewBox="0 0 780 360" xmlns="http://www.w3.org/2000/svg" font-family="Inter,sans-serif">
+      <defs>
+        <marker id="fl" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 0 L10 5 L0 10z" fill="#bc8cff"/></marker>
+        <marker id="fld" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 0 L10 5 L0 10z" fill="#3fb950"/></marker>
+      </defs>
+      <path d="M470 60 Q640 55 690 120" fill="none" stroke="#bc8cff" stroke-width="2" marker-end="url(#fl)"/>
+      <path d="M705 168 Q720 250 660 295" fill="none" stroke="#bc8cff" stroke-width="2" marker-end="url(#fl)"/>
+      <path d="M520 318 Q400 345 280 318" fill="none" stroke="#bc8cff" stroke-width="2" marker-end="url(#fl)"/>
+      <path d="M150 295 Q60 250 75 168" fill="none" stroke="#bc8cff" stroke-width="2" marker-end="url(#fl)"/>
+      <path d="M90 120 Q140 55 310 60" fill="none" stroke="#bc8cff" stroke-width="2" marker-end="url(#fl)"/>
+
+      <rect x="310" y="30" width="160" height="52" rx="9" fill="#bc8cff18" stroke="#bc8cff"/>
+      <text x="390" y="52" text-anchor="middle" fill="#bc8cff" font-size="13" font-weight="700">① 用户 👍 / 👎</text>
+      <text x="390" y="69" text-anchor="middle" fill="#8b949e" font-size="10">sumup / sumdown</text>
+
+      <rect x="600" y="95" width="160" height="56" rx="9" fill="#58a6ff15" stroke="#58a6ff"/>
+      <text x="680" y="117" text-anchor="middle" fill="#58a6ff" font-size="13" font-weight="700">② 攒成候选集</text>
+      <text x="680" y="133" text-anchor="middle" fill="#8b949e" font-size="10">高赞/差评的 query+结果</text>
+      <text x="680" y="146" text-anchor="middle" fill="#484f58" font-size="9">候选 golden</text>
+
+      <rect x="580" y="295" width="170" height="52" rx="9" fill="#d2992215" stroke="#d29922"/>
+      <text x="665" y="317" text-anchor="middle" fill="#d29922" font-size="13" font-weight="700">③ 人工标注</text>
+      <text x="665" y="333" text-anchor="middle" fill="#8b949e" font-size="10">审核 query→应命中房源</text>
+
+      <rect x="110" y="295" width="170" height="52" rx="9" fill="#3fb95015" stroke="#3fb950"/>
+      <text x="195" y="317" text-anchor="middle" fill="#3fb950" font-size="13" font-weight="700">④ golden dataset</text>
+      <text x="195" y="333" text-anchor="middle" fill="#8b949e" font-size="10">正式评测集</text>
+
+      <rect x="20" y="95" width="160" height="56" rx="9" fill="#bc8cff18" stroke="#bc8cff"/>
+      <text x="100" y="117" text-anchor="middle" fill="#bc8cff" font-size="13" font-weight="700">⑤ 评估管线</text>
+      <text x="100" y="133" text-anchor="middle" fill="#8b949e" font-size="10">回归 → 驱动改进</text>
+      <text x="100" y="146" text-anchor="middle" fill="#484f58" font-size="9">→ 上线更准 → 更多反馈</text>
+
+      <rect x="300" y="178" width="180" height="52" rx="9" fill="#3fb95010" stroke="#3fb950" stroke-dasharray="5,3"/>
+      <text x="390" y="200" text-anchor="middle" fill="#3fb950" font-size="12" font-weight="700">改动先量化再上线</text>
+      <text x="390" y="216" text-anchor="middle" fill="#8b949e" font-size="10">P/R/MRR 提升才发布</text>
+
+      <text x="390" y="160" text-anchor="middle" fill="#484f58" font-size="11" font-weight="700">反馈二 · 质量闭环</text>
+    </svg>
+    <div class="cap">反馈二（在线、持续）：👍/👎 → 攒候选 → <strong>人工标注</strong> → golden dataset → 评估管线，循环驱动质量改进。度量的是"答得好不好"，不改"能答什么"。</div>
+  </div>
+
+  <p><strong>tagging 注入 prompt 的链路</strong>（关键：只注入命中的少量 tag，不是整张表——见 11.3 省 token）：</p>
+  <div class="flow">
+    <div class="ft">查询时的 tag 流程</div>
+    <div class="frow">
+      <div class="fn"><div class="t">用户 query</div><div class="d">自然语言</div></div><span class="fa">→</span>
+      <div class="fn"><div class="t">tag 分类</div><div class="d">分层 / 候选召回</div></div><span class="fa">→</span>
+      <div class="fn"><div class="t">置信度过滤</div><div class="d">低于阈值不打</div></div><span class="fa">→</span>
+      <div class="fn"><div class="t">注入指引</div><div class="d">仅命中 tag 的小块</div></div><span class="fa">→</span>
+      <div class="fn"><div class="t">GPT 编排</div><div class="d">据 tag 调整检索/话术</div></div>
+    </div>
+  </div>
+  <div class="callout"><strong>两类 tag 各有出处：</strong>① <strong>意图类</strong>（budget-sensitive / family / investor）查询时分类得到，注入 prompt；② <strong>房源特征类</strong>（school zone / sea view / renovated）<strong>复用 pipeline 里 Gemini Flash 已抽取的特征</strong>，直接作为 Vector Search 的 restrict 过滤项——不必新建一套抽取。</div>
+  <table>
+    <tr><th>反馈表 <code>feedback</code> 关键字段</th><th>用途</th></tr>
+    <tr><td><code>session_id, query, image?</code></td><td>还原当时的输入</td></tr>
+    <tr><td><code>shown_listing_ids[] + rank + score</code></td><td>当时展示了什么、排名/分数——分析检索质量的依据</td></tr>
+    <tr><td><code>action（click / 👍 / 👎）, reason?</code></td><td>正负信号</td></tr>
+    <tr><td><code>applied_tags[], model, ts</code></td><td>归因到 tag / 模型 / 时间，便于回溯漂移</td></tr>
+  </table>
+
+  <!-- 11.2 tag accuracy -->
+  <h3 id="v2-tagacc">11.2　tag 多了怎么保证准确</h3>
+  <p>tag 一多，分类准确率必然下滑（和"工具太多模型选不准"同理）。核心机制是<strong>"检索候选 → LLM 确认 → 阈值过滤"</strong>，让"打哪个 tag"不随 tag 总数线性变难——和搜索本身用的是同一套向量召回思路：</p>
+  <div class="flow flow-p">
+    <div class="ft">tag 分类：检索-确认（tag 再多也不从全表硬挑）</div>
+    <div class="frow">
+      <div class="fn"><div class="t">用户 query</div><div class="d">自然语言</div></div><span class="fa">→</span>
+      <div class="fn"><div class="t">tag 库</div><div class="d">分层 taxonomy</div></div><span class="fa">→</span>
+      <div class="fn"><div class="t">embedding 召回</div><div class="d">query↔tag 描述</div></div><span class="fa">→</span>
+      <div class="fn"><div class="t">候选 Top-N</div><div class="d">只剩 ~5 个</div></div><span class="fa">→</span>
+      <div class="fn"><div class="t">LLM 确认</div><div class="d">从候选里选</div></div><span class="fa">→</span>
+      <div class="fbr-wrap">
+        <div class="fcond">置信度</div>
+        <div class="fbr br-g"><span class="bl">够高</span><div class="fn"><div class="t">打 tag</div><div class="d">注入 prompt</div></div></div>
+        <div class="fbr br-m"><span class="bl">不够</span><div class="fn"><div class="t">不打</div><div class="d">宁缺毋滥</div></div></div>
+      </div>
+    </div>
+    <div class="fd" style="margin:.6rem 0 0">关键：无论 tag 库有 50 个还是 500 个，LLM 每次只从 embedding 召回的 ~5 个候选里确认——<strong>分类难度恒定</strong>，不随规模膨胀。新增 tag 只是往库里加一条描述，不用改 prompt。</div>
+  </div>
+  <p>配套这几条把准确率长期摁住：</p>
+  <table>
+    <tr><th>手段</th><th>怎么做</th></tr>
+    <tr><td>不要一次从全表挑</td><td>分层：先粗分大类，再在小类里细分；或用 embedding 把 query 和 tag 描述匹配出<strong>候选</strong>，再让 LLM 确认（即 RAG 思路）</td></tr>
+    <tr><td>置信度阈值</td><td>低于阈值<strong>不打 tag</strong>——错 tag 比没 tag 更坑</td></tr>
+    <tr><td>per-tag 评估集</td><td>标注 query→应命中 tag，按 tag 算 precision/recall，监控漂移（复用 evaluation_pipeline 模式）</td></tr>
+    <tr><td>治理 taxonomy</td><td>合并同义/重叠 tag，定期审计长尾低频 tag——准确率多半死在长尾</td></tr>
+    <tr><td>反馈反查</td><td>和差评强相关的 tag 重点复审、人工校准</td></tr>
+  </table>
+
+  <!-- 11.3 cost -->
+  <h3 id="v2-cost">11.3　成本工程：token 与 BigQuery</h3>
+  <div class="grid2">
+    <div class="card"><h3 style="margin-top:0">压低 token 成本</h3><ul style="margin-bottom:0">
+      <li><strong>模型路由</strong>：多数查询用便宜模型（GPT-4o-mini / Gemini Flash），仅复杂的上 GPT-4o</li>
+      <li><strong>Prompt caching</strong>：system prompt + tag 指引 + 工具 schema 是固定前缀，缓存住别重复付</li>
+      <li><strong>瘦上下文</strong>：只注入命中 tag；工具结果只回几个字段，别塞整条 JSON</li>
+      <li><strong>砍输出</strong>：结构化短输出（输出 token 最贵）</li>
+      <li>日常搜索<strong>别用推理模型</strong>；热门 query 的 embedding/结果做缓存</li>
+    </ul></div>
+    <div class="card"><h3 style="margin-top:0">压低 BigQuery 消费（按扫描字节计费）</h3><ul style="margin-bottom:0">
+      <li><strong>分区 + 聚簇</strong>：按日期分区、按 region/listing_id 聚簇，查询少扫数据——省最多</li>
+      <li><strong>禁 <code>SELECT *</code></strong>：列存，只选需要的列 = 少计费</li>
+      <li><strong>点查移出 BQ</strong>：<code>fetch()</code> 这种扫表找一行最烧钱 → 移到 KV/缓存（见 11.4）</li>
+      <li><strong>批量 load 优先于 streaming insert</strong>；临时表（eval/日志）设 TTL</li>
+      <li>物化视图做 dashboard；量大可预测时切<strong>容量预留（flat-rate）</strong>；给查询设扫描字节上限做护栏</li>
+    </ul></div>
+  </div>
+
+  <!-- 11.4 100K -->
+  <h3 id="v2-scale">11.4　支撑 10 万人同时在线：目标架构</h3>
+  <p>10 万在线 ≠ 10 万 QPS。按"每人约 30 秒一次查询"估，约 <strong>3K QPS</strong>，按这个量级设计。核心思路：<strong>能不打到 LLM / 向量库 / BQ 的请求，都在前面的缓存层挡掉</strong>。</p>
+  <div class="archflow">
+    <div class="anode a-b"><div class="t">用户 / CDN</div><div class="d">图片走 GCS+CDN</div></div>
+    <span class="aarr">→</span>
+    <div class="anode a-pu"><div class="t">Web 后端</div><div class="d">Cloud Run 自动扩 + min 实例</div></div>
+    <span class="aarr">→</span>
+    <div class="anode a-g"><div class="t">缓存层</div><div class="d">结果 + embedding 缓存</div></div>
+    <span class="aarr">→</span>
+    <div class="anode a-y"><div class="t">LLM 路由</div><div class="d">便宜优先 / 限流降级</div></div>
+    <span class="aarr">→</span>
+    <div class="anode a-b"><div class="t">MCP + Vector Search</div><div class="d">endpoint 扩节点</div></div>
+    <span class="aarr">→</span>
+    <div class="anode a-or"><div class="t">KV fetch 缓存</div><div class="d">Redis/Firestore，BQ 退居真源</div></div>
+  </div>
+  <table>
+    <tr><th>瓶颈</th><th>对策</th></tr>
+    <tr><td class="bad">LLM API（最硬的天花板）</td><td>提配额 + 模型路由到便宜快的 + prompt/结果缓存 + 限流降级；必要时编排切 Gemini 拿容量</td></tr>
+    <tr><td class="warn">Vertex Vector Search QPS 上限</td><td>提配额 / endpoint 扩节点；热门 query 结果缓存挡掉重复检索</td></tr>
+    <tr><td class="warn">BigQuery 在线 fetch 并发</td><td><strong>把 <code>fetch()</code> 移到 KV 缓存</strong>（Memorystore/Firestore），BQ 只当真源/分析</td></tr>
+    <tr><td>Cloud Run 冷启动</td><td>延迟敏感服务设最小实例数</td></tr>
+    <tr><td>无状态横向扩</td><td>MCP / Web 后端本就无状态，配 max instances + 每实例并发</td></tr>
+  </table>
+  <div class="callout warn"><strong>诚实标注：</strong>"支撑 10 万在线"在<strong>做负载压测前不能下结论</strong>。上面是会先崩的点和对策；上线前必须按真实 QPS 做压测，再定各层容量与配额。</div>
+
+  <!-- 11.5 pipeline scale -->
+  <h3 id="v2-pipe">11.5　数据增长下的 Pipeline 稳定性</h3>
+  <p>现有 Pub/Sub + Cloud Run worker 的设计本身能横向扩，补齐这几点把"能扩"变成"稳"：</p>
+  <ul>
+    <li><strong>死信队列（DLQ）</strong>：毒消息进 DLQ 不阻塞主流程；composite hash 已保证<strong>幂等</strong>，重试安全</li>
+    <li><strong>背压与配额</strong>：10 并发上限保护 Vertex / Gemini 配额——量大时这是最先卡的地方，要监控配额用量</li>
+    <li><strong>批量重嵌入路径</strong>：换嵌入模型时全量重跑；配 <strong>embedding 版本号</strong> 支持灰度（见 §9 ⑥）</li>
+    <li><strong>监控告警</strong>：盯 DLQ 深度、处理延迟、错误率（接现有 ALERT_DEBUGGING_GUIDE）</li>
+    <li>删除已是"<strong>实时摘向量 + 每月批量删 BQ</strong>"，避开 streaming buffer 限制，数据量涨也不会让 BQ 删除变贵</li>
+  </ul>
+
+  <!-- 11.6 roadmap -->
+  <h3 id="v2-roadmap">11.6　落地优先级</h3>
+  <table>
+    <tr><th>优先级</th><th>做什么</th><th>为什么先做</th></tr>
+    <tr><td class="bad">P0</td><td>反馈采集 + BQ feedback 表；<code>fetch()</code> 加 KV 缓存；BQ 分区聚簇</td><td>地基（没数据无法迭代）+ 成本/规模的最大单点收益</td></tr>
+    <tr><td class="warn">P1</td><td>tag 体系 + 注入 prompt + per-tag 评估；模型路由 + prompt caching；结果/embedding 缓存</td><td>体验提升 + token 降本，依赖 P0 的数据</td></tr>
+    <tr><td class="good">P2</td><td>检索上 Hybrid(向量+BM25)+rerank；编排去跨云(切 Gemini)；负载压测定容量；DLQ + 配额监控</td><td>质量与规模的进一步打磨，改动较大需评估驱动</td></tr>
+  </table>
+  <div class="callout"><strong>贯穿原则——评估先行：</strong>以上每一项改动（换模型、调权重、加 tag、改检索）都应<strong>先在评估管线上量化</strong>（P/R/MRR、延迟、成本）再上线。这套评估管线 + 新增的反馈闭环，就是支撑安全演进的基础设施。</div>
+
+  <!-- 11.7 document data -->
+  <h3 id="v2-docs">11.7　文档 / 权威数据方案：LIM + 洪水区（已定稿）</h3>
+  <p><strong>现状缺口：</strong>"LIM 有没有问题""在不在洪水区""有没有未 consent 的加建""学区怎样"——这些答案<strong>不在房源 feed、也不在图片里</strong>，而在 council 的洪水/灾害 GIS 图层和 LIM 报告里。</p>
+  <p><strong>第一原则：GIS 和 LIM 的成本/可得性完全不同，分两条线处理。</strong></p>
+  <table>
+    <tr><th></th><th>洪水 / 灾害 / 学区（GIS 图层）</th><th>LIM 报告</th></tr>
+    <tr><td>来源</td><td>council / LINZ <strong>公开</strong>多边形数据</td><td>council <strong>按需付费</strong>，PDF</td></tr>
+    <tr><td>覆盖</td><td>用坐标算，<span class="good">全量可得</span></td><td><span class="warn">稀疏</span>（只有买过的那些）</td></tr>
+    <tr><td>形态</td><td>空间多边形（point-in-polygon）</td><td>半结构化文档（分区 / consent / 排水 / 洪水 / rates…）</td></tr>
+    <tr><td>更新</td><td>偶发（council 重绘图层）</td><td>时点快照，有 issue date，会过期</td></tr>
+    <tr><td>落地</td><td class="good">第一步先做（便宜、全覆盖）</td><td>第二步（结构化抽取 + RAG）</td></tr>
+  </table>
+
+  <p style="margin-top:1.2rem"><strong>① 存储</strong></p>
+  <table>
+    <tr><th>数据</th><th>存哪 / 怎么存</th></tr>
+    <tr><td>GIS 派生 flag</td><td>BQ 新表 <code>property_hazards</code>（listing_id + flood / liquefaction / school_zone… + 图层版本 + 计算时间）；同时登记为 property 主索引的<strong>新 restrict namespace</strong>（如 <code>flood_zone</code>）→ 既能直接答、又能当过滤项。原始多边形可放 BigQuery GIS（GEOGRAPHY）便于重算</td></tr>
+    <tr><td>LIM 原始件</td><td>PDF 进 <strong>GCS</strong>（对象存储）</td></tr>
+    <tr><td>LIM 结构化关键项</td><td>BQ <code>property_documents</code>（listing_id, doc_type, flood / consents / rates…, <strong>issue_date</strong>, source, gcs_uri）</td></tr>
+    <tr><td>LIM 文本块 + 向量</td><td>BQ <code>property_document_chunks</code>（listing_id, chunk, embedding, page）</td></tr>
+  </table>
+  <div class="callout"><strong>关键决定 —— 文档向量不单独建 Vertex 索引：</strong>文档类问题<strong>永远 scoped 到某一套房</strong>（agent 已知 listing_id），候选集就是这一份 LIM 的几十个块，用不到大规模 ANN。做法：按 <code>listing_id</code> 过滤后，<strong>块少就整份喂 LLM，块多就在 BQ 里对这套房的块做 exact top-k</strong>，省掉一整套向量索引的搭建与维护。<em>唯一例外</em>：将来要<strong>跨房源</strong>搜"哪些房的 LIM 提到石棉"——那是另一个 use case，到时再单建文档索引。</div>
+
+  <p style="margin-top:1.2rem"><strong>② 变更（change）</strong></p>
+  <ul>
+    <li><strong>GIS flag 是派生数据：</strong>① 新房源入库时用当前图层算 flag（<strong>扩现有 pipeline</strong>，房源已有 <code>LocationX/Y</code>）；② 图层更新时跑<strong>批量重算</strong>受影响房源。房源普通 update（坐标基本不变）不重算——省事。</li>
+    <li><strong>LIM 是独立时点快照：</strong>走<strong>独立接入路径</strong>（和房源 feed 解耦，靠 listing_id 关联），按 <code>issue_date</code> <strong>版本化</strong>，新报告 supersede 旧、保留历史做审计。回答<strong>必带日期</strong>（可能已过期）。</li>
+  </ul>
+
+  <p style="margin-top:1.2rem"><strong>③ 查询使用（结构化优先，RAG 兜底）</strong></p>
+  <p>大多数问题（在不在洪水区 / 学区 / 有没有未 consent）能<strong>直接读结构化 flag 秒答</strong>、还能当过滤项；只有"LIM 里关于 X 具体怎么写"才走文档 RAG。Agent 多一个路由判断：</p>
+  <div class="flow flow-r">
+    <div class="ft">查询路由：找房 vs 查这套房的事实/合规</div>
+    <div class="frow">
+      <div class="fn"><div class="t">用户问题</div><div class="d">"LIM？洪水区？"</div></div><span class="fa">→</span>
+      <div class="fn"><div class="t">意图判断</div><div class="d">找房 / 事实合规</div></div><span class="fa">→</span>
+      <div class="fbr-wrap">
+        <div class="fcond">问题类型</div>
+        <div class="fbr br-g"><span class="bl">空间/结构化</span><div class="fn"><div class="t">读 hazard flag</div><div class="d">预计算</div></div><span class="fa">→</span><div class="fn"><div class="t">直接答</div><div class="d">是/否+依据，可过滤</div></div></div>
+        <div class="fbr br-b"><span class="bl">文档开放</span><div class="fn"><div class="t">取该房 LIM 块</div><div class="d">结构化没有才 RAG</div></div><span class="fa">→</span><div class="fn"><div class="t">带引用回答</div><div class="d">来源+日期</div></div></div>
+        <div class="fbr br-m"><span class="bl">无数据</span><div class="fn"><div class="t">明说未覆盖</div><div class="d">引导查官方 LIM</div></div></div>
+      </div>
+    </div>
+  </div>
+
+  <div class="callout warn"><strong>合规与免责（法律/安全敏感，必须做）：</strong>① 回答<strong>标注数据来源 + 日期</strong>；② 无数据/不确定时<strong>明说"未覆盖，请以官方 LIM 为准"</strong>，绝不硬猜（承接 agent / reasoning 章的"不知道就说不知道"）；③ 加<strong>免责声明</strong>，定位为"辅助参考，不替代官方法律文件"。</div>
+
+  <p style="margin-top:1.2rem"><strong>落地顺序：</strong>① <strong>GIS hazard flag</strong>（全量、便宜，先上）→ ② <strong>LIM 结构化抽取</strong>（直接答合规问题）→ ③ <strong>LIM 文档 RAG</strong>（开放问答，带引用）。LIM 因按需付费而稀疏，建议只对成交/重点房源拉取。</p>
+
+  <footer style="margin-top:3rem;padding-top:1.5rem;border-top:1px solid var(--bd);color:var(--dim);font-size:.82rem">
+    内容依据仓库 <code>property_search_mcp/README.md</code>、<code>web/README.md</code>、<code>docs/final_report/01_project_overview.md</code> 及 <code>docs/plans/</code> 整理。技术选型理由与升级方向为基于代码现状的工程判断，供 tech review 讨论，非定论。
+  </footer>
+
+</div>
+</body>
+</html>

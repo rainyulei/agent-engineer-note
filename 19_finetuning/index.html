@@ -1,0 +1,140 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>微调 / LoRA / 对齐</title>
+  <link rel="stylesheet" href="../assets/style.css">
+  <style>
+    .worked{background:#161b22;border-left:3px solid var(--ac,#58a6ff);border-radius:0 8px 8px 0;padding:0.9rem 1.1rem;margin:1rem 0;font-size:0.92rem;}
+    .worked h4{margin:0 0 0.5rem;font-size:0.95rem;color:var(--ac,#58a6ff);}
+  </style>
+</head>
+<body>
+<div class="container">
+
+  <nav class="breadcrumb">
+    <a href="../index.html">Index</a>
+    <span class="sep">/</span>
+    <span>19 微调 / 对齐</span>
+  </nav>
+
+  <header class="page-header">
+    <span class="tag tag-surface">前沿技术</span>
+    <h1>微调 / LoRA / 对齐：把能力训进模型</h1>
+    <p class="subtitle"><a href="../16_in_context_learning/index.html" style="color:var(--ac)">ICL/RAG</a> 是临时"现学现用"；微调是<strong>永久改权重</strong>。这一章把 LoRA 讲到能解释"两个瘦矩阵为什么省这么多"，把对齐讲到能说清 RLHF 的奖励模型和 KL 惩罚、DPO 凭什么省掉 RL。零公式、关键词锚定。</p>
+    <a class="depth-toggle" href="deep.html">更深一层：LoRA 数学/DPO loss/GRPO/对齐前沿 &rarr;</a>
+  </header>
+
+  <section class="step">
+    <span class="step-label">三档</span>
+    <h2>从全量微调到 LoRA</h2>
+    <table class="comparison">
+      <tr><th>方式</th><th>怎么做</th><th>成本</th></tr>
+      <tr><td><strong>全量微调（Full FT）</strong></td><td>更新模型<strong>全部</strong>权重</td><td class="bad">贵：优化器状态吃显存（约权重的数倍）、每个任务存一整份新模型</td></tr>
+      <tr><td class="highlight"><strong>LoRA</strong>（低秩适配）</td><td>冻结原权重，只训一小撮<strong>低秩适配器</strong></td><td>省：可训参数常 &lt;1%，显存大降</td></tr>
+      <tr><td class="highlight"><strong>QLoRA</strong></td><td>LoRA + 把底座<strong>量化到 4 位</strong></td><td>更省：单张消费级卡也能微调大模型</td></tr>
+    </table>
+    <div class="worked">
+      <h4>LoRA 为什么省（两个瘦矩阵的账）</h4>
+      一个权重矩阵是 d×d（比如 4096×4096 ≈ <strong>1700 万</strong>个数）。全量微调要更新全部。<br>
+      LoRA 冻结它，<strong>在旁边学两个瘦矩阵</strong>：一个 4096×r、一个 r×4096，它们相乘得到一个同样 4096×4096 的"增量"加回去。取 <strong>r=8</strong>：参数只有 4096×8×2 ≈ <strong>6.5 万</strong>——是原来的 <strong>0.4%</strong>。<br>
+      → 之所以行得通，是因为"微调要做的改动"本身<strong>低秩</strong>（信息量没那么大），用两个瘦矩阵的乘积就能近似表达。可训参数少 → 优化器状态小 → 显存暴降、训得快、产出文件就几十 MB。
+    </div>
+    <div class="callout"><strong>LoRA 的实战好处：</strong>① <strong>热插拔</strong>——一个底座挂多个 LoRA，按场景切换（客服 LoRA / 翻译 LoRA）；② 上线可<strong>合并</strong>回权重（merge）做到零额外推理延迟，也可不合并保持可插拔；③ 常见调参：<strong>rank r</strong>（8~64，越大容量越大越接近全量）、作用位置（只加在 attention 的投影、还是全层）。这是当今最主流的 PEFT（参数高效微调）。</div>
+  </section>
+
+  <section class="step">
+    <span class="step-label">数据</span>
+    <h2>微调成败更多在数据，不在算法</h2>
+    <ul>
+      <li><strong>质量 &gt; 数量：</strong>LIMA 等研究发现，<strong>少量（千条级）高质量、多样的范例</strong>就能做出很好的指令微调，远胜海量低质数据。微调翻车多半是数据脏/不一致，不是 LoRA 不行。</li>
+      <li><strong>灾难性遗忘（catastrophic forgetting）：</strong>在窄领域数据上猛训，模型会<strong>忘掉原有通用能力</strong>。缓解：混入通用数据、用 LoRA（动得少、遗忘轻）、控制训练轮数和学习率。</li>
+      <li><strong>格式一致：</strong>训练数据的格式/风格要和你想要的输出一致——模型会忠实模仿你喂的样子，包括坏习惯。</li>
+    </ul>
+  </section>
+
+  <section class="step">
+    <span class="step-label">对齐</span>
+    <h2>对齐流水线：从"会续写"到"听话、有用、无害"</h2>
+    <p class="lead">预训练出来的模型只会"续写"，不会好好听指令。要变成能用的助手，要经过<strong>对齐</strong>：</p>
+    <div class="fig fig-wide">
+      <svg viewBox="0 0 760 110" xmlns="http://www.w3.org/2000/svg" font-family="Inter, sans-serif">
+        <defs><marker id="ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 0 L10 5 L0 10z" fill="#484f58"/></marker></defs>
+        <rect x="20" y="40" width="160" height="46" rx="6" fill="#58a6ff15" stroke="#58a6ff"/><text x="100" y="60" text-anchor="middle" fill="#58a6ff" font-size="11" font-weight="600">预训练</text><text x="100" y="76" text-anchor="middle" fill="#8b949e" font-size="9">海量文本→会续写</text>
+        <line x1="182" y1="63" x2="222" y2="63" stroke="#484f58" stroke-width="1.5" marker-end="url(#ar)"/>
+        <rect x="224" y="40" width="170" height="46" rx="6" fill="#d2992215" stroke="#d29922"/><text x="309" y="60" text-anchor="middle" fill="#d29922" font-size="11" font-weight="600">SFT 指令微调</text><text x="309" y="76" text-anchor="middle" fill="#8b949e" font-size="9">学会听指令、按格式答</text>
+        <line x1="396" y1="63" x2="436" y2="63" stroke="#484f58" stroke-width="1.5" marker-end="url(#ar)"/>
+        <rect x="438" y="40" width="300" height="46" rx="6" fill="#3fb95015" stroke="#3fb950"/><text x="588" y="60" text-anchor="middle" fill="#3fb950" font-size="11" font-weight="600">RLHF / DPO 偏好对齐</text><text x="588" y="76" text-anchor="middle" fill="#8b949e" font-size="9">对齐人类偏好：有用、无害、诚实</text>
+      </svg>
+      <div class="fig-caption">预训练（会续写）→ SFT（会听指令）→ RLHF/DPO（对齐人类偏好）。</div>
+    </div>
+    <ul>
+      <li><strong>SFT（监督微调）：</strong>用"指令→好回答"的范例训，让模型学会听话、按格式答。</li>
+      <li><strong>RLHF：</strong>三步——① 人对模型的多个回答<strong>排序</strong>；② 用这些排序训一个<strong>奖励模型（reward model）</strong>学会"什么样的回答人更爱"；③ 用强化学习（PPO）让模型生成<strong>奖励更高</strong>的回答。关键细节：要加一个 <strong>KL 惩罚</strong>，约束新模型别离原 SFT 模型太远——否则模型会<strong>钻奖励模型的空子（reward hacking）</strong>，生成奖励高但其实很怪的输出。</li>
+      <li><strong>DPO：</strong>直接用"好回答 vs 差回答"的偏好对训，<strong>数学上把"奖励模型 + RL"合并成一个简单的分类式损失</strong>，省掉单独训奖励模型和跑 RL。更简单稳定、不易 reward hacking，现在很流行（还有 GRPO 等变体，推理模型常用）。</li>
+    </ul>
+    <div class="callout callout-warn"><strong>对齐税（alignment tax）：</strong>对齐让模型更安全更听话，但有时会<strong>轻微牺牲某些能力</strong>（更啰嗦、更保守、拒答过度）。这是个真实权衡，不是"对齐只有好处"。和 <a href="../11_reasoning/index.html" style="color:var(--ac)">推理章</a>呼应：RLHF/DPO 对齐<strong>人类偏好</strong>（主观），RLVR 用<strong>可验证对错</strong>训推理（客观）——同是 RL，目标不同。</div>
+  </section>
+
+  <section class="step">
+    <span class="step-label">怎么选</span>
+    <h2>微调 vs RAG vs ICL</h2>
+    <ul>
+      <li>要模型<strong>会做什么</strong>（特定风格、稳定输出格式、专门技能）→ <strong>微调</strong>（首选 LoRA）。</li>
+      <li>要模型<strong>知道什么</strong>（会变的事实、文档）→ <strong><a href="../09_rag/index.html" style="color:var(--ac)">RAG</a></strong>，别用微调记事实（更新难、会忘、会编）。</li>
+      <li>临时示范/一次性 → <strong><a href="../16_in_context_learning/index.html" style="color:var(--ac)">ICL/few-shot</a></strong>，连训都不用。</li>
+      <li>什么时候该<strong>全量微调</strong>而非 LoRA：要大幅改变模型行为/学一个差异很大的新领域、且数据充足时，全量可能上限更高；多数应用场景 LoRA 已够。</li>
+    </ul>
+  </section>
+
+  <section class="concept">
+    <h2>面试会这么问</h2>
+    <div class="interview-qa" onclick="this.classList.toggle('open')">
+      <div class="question">LoRA 为什么能省这么多？rank 是什么？</div>
+      <div class="answer"><p>它<strong>冻结原权重</strong>，在旁边学<strong>两个瘦矩阵</strong>（d×r 和 r×d），它们相乘得到一个同尺寸的"增量"加回去。rank r 很小（8~64），所以可训参数常 &lt;1%——优化器状态小、显存暴降、产出几十 MB、能热插拔。之所以行得通是因为"微调要做的改动"本身<strong>低秩</strong>，瘦矩阵乘积就能近似。QLoRA 再把底座量化到 4 位，单卡也能微调大模型。</p></div>
+    </div>
+    <div class="interview-qa" onclick="this.classList.toggle('open')">
+      <div class="question">SFT、RLHF、DPO 是什么关系？RLHF 里 KL 惩罚干嘛的？</div>
+      <div class="answer"><p>对齐流水线：<strong>SFT</strong> 用范例教听指令；<strong>RLHF</strong> 用人类排序训<strong>奖励模型</strong>，再用 PPO 让模型生成高奖励回答——加 <strong>KL 惩罚</strong>约束别离 SFT 模型太远，防止<strong>reward hacking</strong>（钻奖励模型空子生成奖励高但很怪的输出）；<strong>DPO</strong> 把"奖励模型+RL"合并成一个简单分类损失、直接用偏好对训，更简单稳定。目标都是有用、无害、诚实。</p></div>
+    </div>
+    <div class="interview-qa" onclick="this.classList.toggle('open')">
+      <div class="question">该用微调还是 RAG？微调最容易翻车在哪？</div>
+      <div class="answer"><p>看要"会做什么"还是"知道什么"：<strong>风格/格式/技能→微调</strong>（LoRA），<strong>会变的事实→RAG</strong>，用微调记事实是下策。微调最常翻车在<strong>数据</strong>（脏/不一致/格式不统一）和<strong>灾难性遗忘</strong>（窄数据猛训忘了通用能力）——不是算法问题。质量&gt;数量，少量高质数据常胜海量低质。</p></div>
+    </div>
+    <div class="interview-qa" onclick="this.classList.toggle('open')">
+      <div class="question">什么是灾难性遗忘 / 对齐税？</div>
+      <div class="answer"><p><strong>灾难性遗忘</strong>：在窄领域数据上猛训，模型忘掉原有通用能力。缓解：混通用数据、用 LoRA（动得少遗忘轻）、控轮数/学习率。<strong>对齐税</strong>：对齐让模型更安全听话，但有时轻微牺牲能力（更保守、拒答过度）——是真实权衡，不是只有好处。</p></div>
+    </div>
+  </section>
+
+  <section class="concept">
+    <h2>别说错的话</h2>
+    <table class="comparison">
+      <tr><th>别这么说</th><th>为什么错</th></tr>
+      <tr><td class="bad">微调可以让模型记住公司知识，不用 RAG</td><td>微调记事实不可靠且难更新，知识类该用 RAG。</td></tr>
+      <tr><td class="bad">LoRA 会改原模型权重</td><td>它冻结原权重、只训外挂瘦矩阵；可选择合并回去，但训练时原模型不动。</td></tr>
+      <tr><td class="bad">微调数据越多越好</td><td>质量&gt;数量；脏数据和灾难性遗忘是主要翻车点。</td></tr>
+      <tr><td class="bad">RLHF 不需要约束、奖励越高越好</td><td>没有 KL 惩罚会 reward hacking，生成奖励高但很怪的输出。</td></tr>
+      <tr><td class="bad">RLHF 和 RLVR 是一回事</td><td>一个对齐人类偏好（主观），一个用可验证对错训推理（客观）。</td></tr>
+    </table>
+  </section>
+
+  <section class="sources">
+    <h2>Sources</h2>
+    <ul>
+      <li data-idx="1"><a href="https://arxiv.org/abs/2106.09685">Hu et al., "LoRA", 2021</a></li>
+      <li data-idx="2"><a href="https://arxiv.org/abs/2305.14314">Dettmers et al., "QLoRA", 2023</a></li>
+      <li data-idx="3"><a href="https://arxiv.org/abs/2305.18290">Rafailov et al., "DPO", 2023</a></li>
+      <li data-idx="4"><a href="https://arxiv.org/abs/2305.11206">Zhou et al., "LIMA: Less Is More for Alignment", 2023</a></li>
+    </ul>
+  </section>
+
+  <nav class="page-nav">
+    <a href="../18_quantization/index.html"><span class="nav-label">&larr; 上一篇</span><span class="nav-title">量化与部署</span></a>
+    <a class="next" href="../20_multimodal/index.html"><span class="nav-label">下一篇 &rarr;</span><span class="nav-title">多模态 / VLM</span></a>
+  </nav>
+
+</div>
+</body>
+</html>

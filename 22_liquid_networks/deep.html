@@ -1,0 +1,227 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>液态神经网络 — 更深一层</title>
+  <link rel="stylesheet" href="../assets/style.css">
+</head>
+<body>
+<div class="container">
+
+  <nav class="breadcrumb">
+    <a href="../index.html">Index</a>
+    <span class="sep">/</span>
+    <a href="index.html">22 液态神经网络</a>
+    <span class="sep">/</span>
+    <span>更深一层</span>
+  </nav>
+
+  <header class="page-header">
+    <span class="tag tag-deep">前沿 · 非主流路线</span>
+    <h1>液态神经网络 Deep：从 Neural ODE 到 LFM</h1>
+    <p class="subtitle">Surface 讲了"为什么叫液态"和卖点。这一层看数学：LTC 的微分方程、CfC 闭式近似为什么快 1000 倍、LFM 怎么扩成基础模型、和 Mamba/SSM 的异同。</p>
+    <a class="depth-toggle" href="index.html">&larr; 回到 Surface</a>
+  </header>
+
+  <!-- §1 数学基础 -->
+  <section class="step">
+    <span class="step-label">§1 数学</span>
+    <h2>Neural ODE → Liquid Time-Constant (LTC)</h2>
+
+    <h3>Neural ODE 起点</h3>
+    <p>Chen et al. 2018 用连续深度替代离散层：</p>
+    <div class="math">dx/dt = f_θ(x, t)</div>
+    <p>x(t₁) 通过 ODE 求解器（Euler / Dopri5）从 x(t₀) 积分得到。反向传播用 adjoint method 避免存中间状态。问题：<strong>所有输入共享同一组动态</strong>——不同输入的"反应速度"一样。</p>
+
+    <h3>LTC：让时间常数随输入变</h3>
+    <div class="math">dx/dt = −[1/τ(x, I)] · x + [1/τ(x, I)] · f(x, I)</div>
+    <p>τ(x, I) 是一个小网络输出的<strong>输入依赖时间常数</strong>。直觉：</p>
+    <ul>
+      <li>τ 小 → 状态变化快（对当前输入"反应灵敏"）</li>
+      <li>τ 大 → 状态变化慢（"记住历史"、抗噪）</li>
+      <li>不同输入自动调 τ → 同一网络对不同信号表现出不同时间尺度的动态</li>
+    </ul>
+
+    <h3>稳定性</h3>
+    <p>LTC 方程右侧 −x/τ 项是天然的衰减项（τ > 0 时稳定），保证状态不会无限增长。这比一般 Neural ODE 更容易训练——不需要额外的正则来防梯度爆炸。</p>
+
+    <table class="comparison">
+      <tr><th></th><th>Neural ODE</th><th>LTC</th></tr>
+      <tr><td>动态</td><td>dx/dt = f_θ(x,t)</td><td>dx/dt = −x/τ + f/τ，τ=τ(x,I)</td></tr>
+      <tr><td>时间尺度</td><td>固定（由 f 隐式决定）</td><td>输入自适应（τ 显式控制）</td></tr>
+      <tr><td>稳定性</td><td>不保证</td><td>衰减项天然稳定</td></tr>
+      <tr><td>参数量</td><td>由 f 决定</td><td>f + τ 网络，通常很小</td></tr>
+    </table>
+  </section>
+
+  <!-- §2 CfC -->
+  <section class="step">
+    <span class="step-label">§2 CfC</span>
+    <h2>闭式近似：从 ODE 求解到门控插值</h2>
+
+    <h3>问题</h3>
+    <p>LTC 需要数值 ODE 求解器 → 序列化、不可并行、每步多次函数求值。训练/推理都慢。</p>
+
+    <h3>CfC 解法</h3>
+    <p>Hasani et al. 2021 对 LTC 方程做了闭式近似：</p>
+    <div class="math">x(t+Δt) = σ(f_θ(x_t, I_t, Δt)) · g_θ(x_t, I_t) + (1 − σ(f_θ)) · x_t</div>
+    <p>这是一个<strong>门控插值</strong>：σ(f_θ) 控制"要不要更新"，g_θ 提供新状态候选。</p>
+
+    <h3>和 GRU 的关系</h3>
+    <table class="comparison">
+      <tr><th></th><th>GRU</th><th>CfC</th></tr>
+      <tr><td>门</td><td>z = σ(W·[h,x])</td><td>σ(f_θ(x, I, Δt))</td></tr>
+      <tr><td>候选</td><td>h̃ = tanh(W·[r*h, x])</td><td>g_θ(x, I)</td></tr>
+      <tr><td>更新</td><td>h = (1-z)·h + z·h̃</td><td>x_new = (1-σ)·x + σ·g</td></tr>
+      <tr><td>时间意识</td><td>无（等间隔）</td><td>Δt 显式输入 → 不等间隔自然处理</td></tr>
+    </table>
+
+    <h3>速度提升</h3>
+    <ul>
+      <li>无 ODE 求解 → 单次前向传播，和 GRU/LSTM 同量级</li>
+      <li>实测比数值 LTC 快 <strong>100–1000x</strong></li>
+      <li>可 batch、可 GPU 并行 → 使 LNN 从学术玩具变为工程可用</li>
+    </ul>
+
+    <h3>近似损失了什么</h3>
+    <p>CfC 假设 Δt 内 f 和 τ 近似恒定（零阶保持）。当信号变化极快且采样极稀疏时（Δt 很大且动态剧烈），近似误差增大。实践中对大多数传感器/控制信号足够精确。</p>
+  </section>
+
+  <!-- §3 LFM -->
+  <section class="step">
+    <span class="step-label">§3 LFM</span>
+    <h2>Liquid Foundation Models：扩到基础模型</h2>
+
+    <h3>架构思路</h3>
+    <p>Liquid AI 不是简单堆 LTC 层，而是<strong>混合架构</strong>：</p>
+    <ul>
+      <li><strong>Liquid 循环层</strong>：处理序列依赖（替代标准 attention 的序列建模）</li>
+      <li><strong>线性注意力</strong>：O(n) 复杂度的注意力变体，处理全局依赖</li>
+      <li><strong>前馈层</strong>：标准 MLP</li>
+    </ul>
+
+    <h3>发布的模型</h3>
+    <table class="comparison">
+      <tr><th>模型</th><th>参数</th><th>特点</th></tr>
+      <tr><td>LFM-1B</td><td>1.3B</td><td>单 GPU 推理，edge 场景</td></tr>
+      <tr><td>LFM-3B</td><td>3.1B</td><td>手机/笔记本，对标 Phi-3 级</td></tr>
+      <tr><td>LFM-40B MoE</td><td>40B 总参/12B 激活</td><td>对标 Mixtral 级，激活效率高</td></tr>
+    </table>
+
+    <h3>关键优势</h3>
+    <ul>
+      <li><strong>亚二次复杂度</strong>：长上下文推理时内存和计算不随 n² 增长</li>
+      <li><strong>推理效率</strong>：同参数量下吞吐量比纯 Transformer 高 30–50%（官方 benchmark）</li>
+      <li><strong>长上下文</strong>：32K+ token 不需要 RoPE 外推技巧</li>
+    </ul>
+
+    <div class="callout">诚实标注：LFM 的语言 benchmark 在同参数量下"接近"但通常不超过 Transformer 强基线（Llama 3、Qwen 2.5）。卖点是<strong>效率/吞吐</strong>，不是绝对质量。</div>
+  </section>
+
+  <!-- §4 vs Mamba/SSM -->
+  <section class="step">
+    <span class="step-label">§4 对比</span>
+    <h2>与 Mamba / SSM 的异同</h2>
+
+    <table class="comparison">
+      <tr><th></th><th>Mamba (S6)</th><th>Liquid (LTC/CfC)</th><th>Transformer</th></tr>
+      <tr><td>核心</td><td>选择性状态空间 (discrete scan)</td><td>连续时间 ODE / 闭式门控</td><td>Softmax attention</td></tr>
+      <tr><td>复杂度</td><td>O(n)</td><td>O(n)</td><td>O(n²)</td></tr>
+      <tr><td>时间意识</td><td>离散步（等间隔）</td><td>连续 Δt 输入（不等间隔）</td><td>位置编码</td></tr>
+      <tr><td>选择性</td><td>输入依赖的 B,C,Δ 参数</td><td>输入依赖的 τ</td><td>输入依赖的 QKV</td></tr>
+      <tr><td>训练难度</td><td>较易（硬件感知扫描）</td><td>中等（CfC 后改善）</td><td>最成熟</td></tr>
+      <tr><td>强势领域</td><td>语言、长序列</td><td>时序、控制、不规则采样</td><td>通用，尤其推理</td></tr>
+    </table>
+
+    <h3>混合架构趋势</h3>
+    <p>2024–2025 的趋势不是"谁取代谁"，而是<strong>混合</strong>：</p>
+    <ul>
+      <li><strong>Jamba</strong>（AI21）：Mamba + Attention 交替层</li>
+      <li><strong>LFM</strong>：Liquid + Linear Attention 混合</li>
+      <li><strong>Zamba</strong>：SSM 为主 + 少量共享 Attention 层</li>
+    </ul>
+    <p>共识：纯 attention 对长序列太贵，纯 recurrent/SSM 的全局依赖捕获稍弱 → 混合取长补短。</p>
+  </section>
+
+  <!-- §5 场景 -->
+  <section class="step">
+    <span class="step-label">§5 场景</span>
+    <h2>适用场景深入</h2>
+
+    <table class="comparison">
+      <tr><th>场景</th><th>为什么 LNN 合适</th><th>代表</th></tr>
+      <tr><td><strong>机器人控制</strong></td><td>19 个神经元即可车道保持；实时、确定性延迟</td><td>MIT CSAIL demo</td></tr>
+      <tr><td><strong>不规则时序</strong></td><td>Δt 作为输入 → 医疗传感器、IoT 变采样率自然处理</td><td>ECG/EEG 异常检测</td></tr>
+      <tr><td><strong>边缘部署</strong></td><td>参数少 → 手机/MCU 可跑，功耗低</td><td>LFM-1B on device</td></tr>
+      <tr><td><strong>自动驾驶</strong></td><td>Wayve 合作；感知→决策的时序融合</td><td>连续决策循环</td></tr>
+    </table>
+
+    <h3>不适合（目前）</h3>
+    <ul>
+      <li>大规模文本生成（需要海量世界知识 → 大参数量仍是 Transformer 优势）</li>
+      <li>复杂多步推理（attention 的全局依赖对 CoT 仍更好）</li>
+      <li>需要成熟工具链的生产系统（Transformer 生态远超 LNN）</li>
+    </ul>
+
+    <h3>Agent 系统中的位置</h3>
+    <p>不会用 LNN 替代 agent 的核心 LLM，但可以用在<strong>子组件</strong>：状态估计器、传感器融合、实时控制策略网络、边缘侧的轻量分类/触发器。把它当"高效时序模块"嵌入更大系统。</p>
+  </section>
+
+  <!-- §6 面试 -->
+  <section class="concept">
+    <h2>面试深追问</h2>
+    <div class="interview-qa" onclick="this.classList.toggle('open')">
+      <div class="question">LTC 的时间常数为什么要随输入变？和 LSTM 的遗忘门有什么异同？</div>
+      <div class="answer"><p>τ(x,I) 随输入变 → 同一网络对不同信号展现不同时间尺度：快变信号自动降 τ（响应快），稳定信号升 τ（记忆久）。<strong>和 LSTM 遗忘门的联系</strong>：都是"门控遗忘"，CfC 的 σ(f_θ) 功能上等价于遗忘门。<strong>区别</strong>：LSTM 是离散时间、等间隔步进；LTC 是连续时间、Δt 为显式输入，所以天然处理不等间隔采样。LSTM 的门没有物理时间语义，LTC 的 τ 直接是时间常数（单位是秒）。</p></div>
+    </div>
+    <div class="interview-qa" onclick="this.classList.toggle('open')">
+      <div class="question">CfC 的闭式近似损失了什么？什么情况下偏差大？</div>
+      <div class="answer"><p>CfC 假设 Δt 内 f 和 τ 近似恒定（零阶保持 / ZOH）。当<strong>信号在两次采样间剧烈变化</strong>（大 Δt + 高频动态）时，ZOH 假设不成立，近似误差增大。实践中：对 >100Hz 的传感器信号几乎无损；对极稀疏采样（如每天一个数据点但日内有剧烈波动）需要注意。可通过提高采样率或用更高阶近似（一阶保持 FOH）缓解。</p></div>
+    </div>
+    <div class="interview-qa" onclick="this.classList.toggle('open')">
+      <div class="question">Liquid 网络和 Mamba(SSM) 都是 Transformer 替代，什么任务选谁？</div>
+      <div class="answer"><p><strong>选 Mamba</strong>：大规模语言建模、长文档处理——训练成熟、硬件感知优化好、语言 benchmark 强。<strong>选 Liquid/CfC</strong>：不规则时序（变采样率）、实时控制（需确定性延迟）、极小模型（边缘/MCU）——连续时间建模天然优势且极致参数效率。<strong>选混合</strong>：需要长序列效率 + 全局推理的通用场景（如 Jamba/LFM 风格）。关键判据：数据是等间隔还是不等间隔、部署环境的算力限制、是否需要成熟工具链。</p></div>
+    </div>
+    <div class="interview-qa" onclick="this.classList.toggle('open')">
+      <div class="question">如果你要在 agent 系统里用 LNN，会用在哪个组件？</div>
+      <div class="answer"><p>不会替代核心 LLM（需要大参数量 + 成熟 attention），而是用在<strong>低延迟子组件</strong>：① 传感器融合 / 状态估计器（机器人 agent 感知层）；② 实时异常检测触发器（监控 agent 的边缘侧轻量分类）；③ 控制策略网络（连续动作空间的决策）；④ 时序特征编码器（替代 LSTM 处理不规则日志/指标流）。核心价值：<strong>极小模型、确定性延迟、天然处理不等间隔</strong>。</p></div>
+    </div>
+    <div class="interview-qa" onclick="this.classList.toggle('open')">
+      <div class="question">为什么 LNN 参数少就能做到 Transformer 需要大量参数才做到的事？</div>
+      <div class="answer"><p>两个原因：① <strong>连续动态系统的表达力</strong>——微分方程在有限维空间里能产生无穷复杂的轨迹（想一下混沌系统只需 3 个变量），而离散网络需要显式的宽度/深度来近似这些动态；② <strong>输入自适应</strong>——τ(x,I) 让同一组参数在不同输入下展现不同行为，等效于一组参数覆盖了多组固定行为。但这个优势<strong>有边界</strong>：当任务需要海量事实记忆（如世界知识 QA），参数量不可避免要大——少参数高表达力只在"动态行为"维度成立，不在"存储记忆"维度成立。</p></div>
+    </div>
+  </section>
+
+  <!-- §7 别说错 -->
+  <section class="concept">
+    <h2>别说错的话（Deep 级）</h2>
+    <table class="comparison">
+      <tr><th>别这么说</th><th>为什么错</th></tr>
+      <tr><td class="bad">CfC 就是 GRU 换了个名字</td><td>CfC 有显式 Δt 输入（连续时间语义），GRU 没有时间意识且是从离散 RNN 推导来的，数学起源完全不同</td></tr>
+      <tr><td class="bad">LFM 在语言任务上已超越同级 Transformer</td><td>官方 benchmark 显示"接近"但通常未超越 Llama/Qwen 同参数量；卖点是效率/吞吐不是绝对质量</td></tr>
+      <tr><td class="bad">Liquid 和 Mamba 本质一样，都是 RNN 变种</td><td>Mamba 是离散选择性状态空间（线性递推），Liquid 是连续时间 ODE；数学框架、时间处理、训练方法都不同</td></tr>
+      <tr><td class="bad">参数少意味着能力一定弱</td><td>在动态行为/时序任务上参数效率极高，但在需要大量存储知识的任务上确实受限——要看任务类型</td></tr>
+    </table>
+  </section>
+
+  <!-- Sources -->
+  <section class="sources">
+    <h2>Sources</h2>
+    <ul>
+      <li data-idx="1"><a href="https://arxiv.org/abs/2006.04439">Hasani et al., "Liquid Time-constant Networks", 2020</a></li>
+      <li data-idx="2"><a href="https://arxiv.org/abs/2106.13898">Hasani et al., "Closed-form Continuous-time Neural Models (CfC)", 2021</a></li>
+      <li data-idx="3"><a href="https://www.liquid.ai/liquid-foundation-models">Liquid AI — Liquid Foundation Models (LFM) Technical Report</a></li>
+      <li data-idx="4"><a href="https://arxiv.org/abs/2312.00752">Gu & Dao, "Mamba: Linear-Time Sequence Modeling with Selective State Spaces", 2023</a></li>
+      <li data-idx="5"><a href="https://arxiv.org/abs/1806.07366">Chen et al., "Neural Ordinary Differential Equations", 2018</a></li>
+    </ul>
+  </section>
+
+  <nav class="page-nav">
+    <a href="index.html"><span class="nav-label">&larr; Surface</span><span class="nav-title">液态神经网络</span></a>
+    <a class="next" href="../23_world_models/index.html"><span class="nav-label">下一篇 &rarr;</span><span class="nav-title">世界模型</span></a>
+  </nav>
+
+</div>
+</body>
+</html>

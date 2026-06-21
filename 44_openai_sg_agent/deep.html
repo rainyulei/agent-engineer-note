@@ -1,0 +1,181 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Deep: 平台型 Agent 架构工程细节</title>
+  <link rel="stylesheet" href="../assets/style.css">
+</head>
+<body>
+<div class="container">
+
+  <nav class="breadcrumb">
+    <a href="../index.html">Index</a>
+    <span class="sep">/</span>
+    <a href="index.html">44 新加坡 OpenAI 面经</a>
+    <span class="sep">/</span>
+    <span>Deep</span>
+  </nav>
+
+  <header class="page-header">
+    <span class="tag tag-deep">Deep</span>
+    <h1>平台型 Agent 架构：工程深度</h1>
+    <p class="subtitle">Surface 讲了分层全景和面试考点。这一页拆到<strong>工程可落地</strong>的粒度：每层的延迟预算、模型路由的三种实现、Redis session 数据模型、幻觉控制的 pipeline、以及平台框架的多租户隔离设计。</p>
+    <a class="depth-toggle" href="index.html">&larr; 返回 Surface（面试全景）</a>
+  </header>
+
+  <section class="step">
+    <span class="step-label">§1 分层延迟预算</span>
+    <h2>每层 P50/P99 怎么分配</h2>
+    <p>整体 SLA 目标：<strong>P50 &lt; 2s、P99 &lt; 5s</strong>（含首 token 流式开始时间）。拆到各层：</p>
+    <table class="comparison">
+      <tr><th>层</th><th>P50</th><th>P99</th><th>优化手段</th></tr>
+      <tr><td><strong>Routing</strong></td><td>30ms</td><td>80ms</td><td>轻量分类器（distilBERT / regex）+ 热路缓存</td></tr>
+      <tr><td><strong>Retrieval</strong></td><td>120ms</td><td>350ms</td><td>ANN 索引 + BM25 并行 + 预计算 embedding</td></tr>
+      <tr><td><strong>Tool Call</strong></td><td>200ms</td><td>800ms</td><td>连接池 + 超时熔断 + 异步批处理</td></tr>
+      <tr><td><strong>LLM Generation</strong></td><td>1200ms</td><td>3000ms</td><td>流式 TTFT ~300ms + prompt caching + 模型路由</td></tr>
+      <tr><td><strong>Guardrail</strong></td><td>50ms</td><td>150ms</td><td>规则引擎同步 + LLM 判断异步(不阻塞流式)</td></tr>
+      <tr><td><strong>Memory R/W</strong></td><td>15ms</td><td>40ms</td><td>Redis pipeline + 异步写入</td></tr>
+    </table>
+    <div class="callout"><strong>关键洞察：</strong>LLM Generation 占 60-70% 总延迟，所以<strong>模型路由是延迟优化 ROI 最高的投入</strong>——把 60% 请求路由到快模型，整体 P50 可降 40%。Retrieval 和 Tool 要<strong>并行而非串行</strong>；Guardrail 的 LLM 判断走<strong>异步后置</strong>（先流式输出、并行审查、违规则截断）。</div>
+  </section>
+
+  <section class="step">
+    <span class="step-label">§2 模型路由实现</span>
+    <h2>三种方案的工程 trade-off</h2>
+    <div class="worked">
+      <h4>方案 A：规则路由（Rule-based）</h4>
+      意图标签 + 关键词匹配 → 路由表。<br>
+      <strong>延迟</strong>：&lt;5ms（纯 if/else）。<strong>准确率</strong>：~75%（边界 case 多）。<strong>维护</strong>：规则膨胀、人工调不完。<br>
+      <strong>适合</strong>：冷启动/流量小/预算紧。实现：config 驱动，按 intent → model mapping 配置。
+    </div>
+    <div class="worked">
+      <h4>方案 B：分类器路由（Classifier-based）</h4>
+      用 distilBERT/TinyLLaMA 做 <strong>difficulty classifier</strong>（训练数据 = 历史请求 + 人工标注 easy/medium/hard）。<br>
+      <strong>延迟</strong>：20-50ms（推理）。<strong>准确率</strong>：~88%。<strong>维护</strong>：需持续标注 + 重训练。<br>
+      <strong>成本数学</strong>：假设 GPT-4o $5/M input，GPT-4o-mini $0.15/M。若分类器把 60% 路由到 mini，成本 = 0.6×0.15 + 0.4×5 = <strong>$2.09/M</strong>（vs 全走 GPT-4o 的 $5/M，省 58%）。分类器本身推理成本忽略不计（自部署小模型）。
+    </div>
+    <div class="worked">
+      <h4>方案 C：LLM-as-Judge 路由</h4>
+      用一次轻量 LLM 调用评估请求复杂度（"这个问题需要 advanced reasoning 吗？"），按判断结果路由。<br>
+      <strong>延迟</strong>：200-400ms（多一次 LLM 调用）。<strong>准确率</strong>：~92%。<strong>成本</strong>：多花 ~$0.15/M 的 judge 调用。<br>
+      <strong>适合</strong>：高价值场景（错误路由代价大于 judge 成本）。<strong>风险</strong>：judge 本身幻觉/延迟尾部。
+    </div>
+    <p class="note"><strong>生产推荐</strong>：B + A 混合——分类器主路由 + 规则兜底（分类器置信度 &lt;0.7 时 fallback 到规则/默认走大模型）。C 仅用于<strong>离线评估分类器准确率</strong>（LLM-as-Judge 当 golden label 生成器）。</p>
+  </section>
+
+  <section class="step">
+    <span class="step-label">§3 Session 数据模型</span>
+    <h2>Redis 多线程记忆的工程实现</h2>
+    <div class="code-block">
+<pre>
+# Key 设计（三层隔离）
+user:{uid}:profile          → Hash  (长期画像，TTL=30d)
+user:{uid}:thread:{tid}     → List  (对话历史，TTL=24h)
+user:{uid}:thread:{tid}:meta → Hash (thread 状态/摘要，TTL=24h)
+
+# 单条消息结构（List 内每个元素）
+{
+  "role": "user|assistant|tool",
+  "content": "...",
+  "ts": 1719043200,
+  "tokens": 156,
+  "tool_calls": [...],
+  "citations": [{"source":"order_db","id":"ORD-123"}]
+}
+</pre>
+    </div>
+    <div class="worked">
+      <h4>并发写入一致性：乐观锁 + CAS</h4>
+      场景：用户在手机和电脑同时对话（同一 thread 或不同 thread 写同一 profile）。<br>
+      <strong>Thread 级</strong>：RPUSH 是原子操作，天然安全；但"读最近 N 条 + 判断是否需要摘要压缩"是非原子操作 → 用 <code>WATCH + MULTI/EXEC</code>（乐观锁）：watch 该 list 的 length，如果 EXEC 前被别人 push 了就重试。<br>
+      <strong>Profile 级</strong>：HSET 覆盖某字段前先 <code>WATCH user:{uid}:profile</code>，CAS 语义 — 如果读后被改就重试合并。<br>
+      <strong>TTL 策略</strong>：Thread 24h 过期（活跃时每次交互刷新 TTL）；Profile 30d（每次登录刷新）；Thread 超过 50 条 → 触发<strong>摘要压缩</strong>（用 LLM 把前 40 条压成一段 summary 存到 meta，只保留最近 10 条原文）。
+    </div>
+    <div class="worked">
+      <h4>跨 thread 记忆不串的架构保证</h4>
+      ① 每个 thread 独立 key（tid 隔离），LLM 上下文只加载<strong>当前 tid 的历史</strong>；② 需要跨 thread 信息（如"用户上次退过货"）走 <strong>profile 检索</strong>，不直接读其他 thread；③ profile 只存<strong>事实性结论</strong>（"偏好顺丰"），不存对话原文（防止 A 订单的讨价还价泄漏到 B 场景）。
+    </div>
+  </section>
+
+  <section class="step">
+    <span class="step-label">§4 幻觉控制工程</span>
+    <h2>Grounded Generation Pipeline</h2>
+    <p>Surface 讲了"能查的别编"原则，这里拆实现 pipeline：</p>
+    <div class="worked">
+      <h4>四阶段 pipeline</h4>
+      <strong>① Retrieval Gate</strong>：在 LLM 生成前，先判断"这个问题是否需要外部数据"（分类器/规则）。需要 → 必须先查再答，prompt 注入 <code>[GROUNDING_REQUIRED]</code> 标记。<br>
+      <strong>② Constrained Generation</strong>：prompt 模板强制引用格式——"根据【来源X】…"，模型必须在答案中标注每个事实的来源 ID。配合 structured output（JSON mode / function calling）确保格式可解析。<br>
+      <strong>③ Citation Verification</strong>：后置校验器检查模型标注的 citation 是否<strong>真实存在于检索结果中</strong>（string match + semantic similarity）。"hallucinated citation"（编了一个不存在的来源）直接标红。<br>
+      <strong>④ Confidence Calibration</strong>：模型输出时附带 confidence score（通过 logprobs 或 verbalized confidence）。低于阈值的答案 → 不直接输出，走 <strong>escalation</strong>（二次检索 / 转人工 / 追问用户）。
+    </div>
+    <div class="math">
+      <strong>幻觉率量化</strong>：Hallucination Rate = (answers with ungrounded claims) / (total answers requiring grounding)<br>
+      目标：&lt;3%（金融/订单场景）；监控维度：per-intent、per-model、per-day trend
+    </div>
+  </section>
+
+  <section class="step">
+    <span class="step-label">§5 平台框架设计</span>
+    <h2>多租户 Agent 平台的工程架构</h2>
+    <p>OpenAI SG 这类岗的核心考点：不是写一个 agent，是<strong>写一个让别人能快速构建 agent 的平台</strong>。</p>
+    <div class="worked">
+      <h4>多租户隔离模型</h4>
+      <strong>计算隔离</strong>：每个租户的 agent 执行在独立的<strong>资源配额</strong>内（LLM tokens/min、tool calls/min、memory 容量）。实现：per-tenant token bucket（令牌桶限流），配额存 Redis，Lua 脚本原子扣减。<br>
+      <strong>数据隔离</strong>：向量库 per-tenant namespace / collection（不是 filter），Redis key 前缀 <code>tenant:{tid}:</code>，DB 层 row-level security。<br>
+      <strong>模型隔离</strong>：租户可绑定不同 model（自带 API key / 平台统一计费），路由层按租户 config 选模型。<br>
+      <strong>故障隔离</strong>：一个租户的 agent 死循环/超时不影响其他租户——<strong>bulkhead 模式</strong>（独立线程池/进程池 per priority tier）。
+    </div>
+    <div class="worked">
+      <h4>Plugin SDK 设计（Tool 扩展体系）</h4>
+      平台提供 SDK，租户/开发者注册自定义 tool：<br>
+      ① <strong>Tool Manifest</strong>：声明 name、description（给 LLM 看）、input/output JSON Schema、auth 方式、timeout、idempotent 标记。<br>
+      ② <strong>执行沙箱</strong>：tool 代码跑在隔离环境（WASM/container），平台注入 credentials（不暴露给 LLM），enforce timeout + 资源限额。<br>
+      ③ <strong>版本管理</strong>：每个 tool 有版本号，agent 绑定 tool@version（不自动升级），升级走灰度（新版本先给 10% 流量）。<br>
+      ④ <strong>可观测</strong>：SDK 自动上报 tool latency、error rate、token cost 到平台 metrics。
+    </div>
+    <div class="worked">
+      <h4>API 版本策略</h4>
+      <strong>URL 版本</strong>：<code>/v1/agents/...</code>，大版本不兼容改动才升 v2。<br>
+      <strong>Header 版本</strong>：<code>X-API-Version: 2025-06-01</code>（日期版本），细粒度 breaking change 用日期隔离（Stripe 模式）。<br>
+      <strong>向后兼容期</strong>：旧版本维护 6 个月，deprecation header + 邮件提前通知。<br>
+      <strong>Schema evolution</strong>：tool manifest 只加字段（additive），删字段走新 major version。
+    </div>
+  </section>
+
+  <section class="concept">
+    <h2>Deep 面试 Q&A</h2>
+    <div class="interview-qa" onclick="this.classList.toggle('open')">
+      <div class="question">你的 agent 系统 P99 延迟 5s，怎么定位瓶颈并优化？</div>
+      <div class="answer"><p>先看 trace 分层耗时：LLM generation 通常占 60-70%。① <strong>模型路由</strong>把 60% 简单请求走快模型（P50 从 1.2s 降到 0.4s）；② Retrieval + Tool 并行（省 200-300ms）；③ prompt caching 对高频 system prompt 命中率 70%+（省 30% TTFT）；④ Guardrail LLM 判断改异步后置（不阻塞流式输出）；⑤ 长尾 P99 多是 tool 超时 → 设 800ms 硬超时 + 熔断。优化后目标：P50 &lt;1.5s, P99 &lt;3.5s。</p></div>
+    </div>
+    <div class="interview-qa" onclick="this.classList.toggle('open')">
+      <div class="question">模型路由的分类器怎么训练？冷启动怎么办？</div>
+      <div class="answer"><p>训练数据来源：历史请求 + 人工标注 difficulty（easy/medium/hard）+ LLM-as-Judge 自动标注（用 GPT-4o 判断"这个问题 mini 能否答对"作为 silver label）。模型：distilBERT 做 3-class 分类器，输入 = query + intent label。<strong>冷启动</strong>：先全走大模型 + 记录所有请求，积累 1000+ 条后训分类器；或先用规则路由（关键词/长度/intent 粗分），边跑边收集数据。分类器上线后持续用 LLM-as-Judge 做 <strong>disagreement mining</strong>（分类器说 easy 但实际答错 → 加入训练集）。</p></div>
+    </div>
+    <div class="interview-qa" onclick="this.classList.toggle('open')">
+      <div class="question">多租户平台怎么防一个租户的 agent 死循环拖垮整个系统？</div>
+      <div class="answer"><p>三层防御：① <strong>Per-tenant 资源配额</strong>（tokens/min, tool calls/min, max steps per task），超限直接 429；② <strong>Bulkhead 隔离</strong>（每个 priority tier 独立 worker pool，高优租户有 dedicated pool）；③ <strong>Circuit breaker</strong>（某租户连续超时/错误 → 熔断该租户的请求，快速失败不占资源）。加 <strong>max execution time</strong> 硬超时（单次 agent 执行不超过 60s），超时强制终止 + 记录 trace 供排查。</p></div>
+    </div>
+    <div class="interview-qa" onclick="this.classList.toggle('open')">
+      <div class="question">Citation verification 具体怎么实现？误判怎么处理？</div>
+      <div class="answer"><p>实现：模型输出要求 structured format（每个事实句附 source_id），后置 verifier 检查 source_id 是否在本次检索结果中 + 该 source 的内容是否 <strong>entail</strong> 该事实句（用 NLI 模型或 embedding cosine &gt;0.85）。<strong>误判处理</strong>：① False positive（正确答案被标为幻觉）→ 不直接删除，走 <strong>soft block</strong>（标记"待确认"继续输出但加 disclaimer）；② False negative（幻觉漏检）→ 靠 <strong>用户反馈 + 人工抽检</strong> 持续补标注，更新 NLI 模型阈值。目标 precision &gt;95%（宁可漏放不可误杀，否则用户体验崩）。</p></div>
+    </div>
+    <div class="interview-qa" onclick="this.classList.toggle('open')">
+      <div class="question">Session memory 的摘要压缩什么时候触发？压缩质量怎么保证？</div>
+      <div class="answer"><p>触发条件：thread 消息数 &gt;50 条 OR 累计 token &gt;8000（接近上下文预算的 40%）。压缩方式：用小模型（GPT-4o-mini）把前 N-10 条压成 structured summary（含：用户诉求、已确认事实、待解决问题、情绪状态）。质量保证：① 压缩后用 <strong>key-fact extraction</strong> 对比原文，丢失关键事实则重新压缩；② 保留最近 10 条原文不压（保证对话连贯性）；③ summary 带 <strong>version + hash</strong>，原文在冷存储保留（审计需要时可回溯）。</p></div>
+    </div>
+    <div class="interview-qa" onclick="this.classList.toggle('open')">
+      <div class="question">平台 SDK 的 tool 怎么做灰度发布？回滚策略是什么？</div>
+      <div class="answer"><p>灰度：新版本 tool 注册后，先给 <strong>10% 流量</strong>（按 session hash 分流，保证同一用户一致性）。监控新版本的 latency、error rate、downstream correctness（agent 用新版 tool 后的任务完成率）。3 项指标均无退化 → 逐步放量 → 100%。<strong>回滚</strong>：agent 绑定 tool@version，回滚 = 把 routing 切回旧版本（config 变更，&lt;1min 生效）。紧急回滚不需要重部署——tool manifest 有 <code>active_version</code> 字段，修改即切。同时保留旧版本容器 7 天不销毁（热备）。</p></div>
+    </div>
+  </section>
+
+  <nav class="page-nav">
+    <a href="index.html"><span class="nav-label">&larr; Surface</span><span class="nav-title">新加坡 OpenAI 面经</span></a>
+    <a class="next" href="../45_tencent_agent/index.html"><span class="nav-label">下一篇 &rarr;</span><span class="nav-title">腾讯 Agent 二面</span></a>
+  </nav>
+
+</div>
+</body>
+</html>

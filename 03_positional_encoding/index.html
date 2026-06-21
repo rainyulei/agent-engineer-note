@@ -1,0 +1,133 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>位置编码演进</title>
+  <link rel="stylesheet" href="../assets/style.css">
+  <style>
+    .worked{background:#161b22;border-left:3px solid var(--ac,#58a6ff);border-radius:0 8px 8px 0;padding:0.9rem 1.1rem;margin:1rem 0;font-size:0.92rem;}
+    .worked h4{margin:0 0 0.5rem;font-size:0.95rem;color:var(--ac,#58a6ff);}
+  </style>
+</head>
+<body>
+<div class="container">
+
+  <nav class="breadcrumb">
+    <a href="../index.html">Index</a>
+    <span class="sep">/</span>
+    <span>03 位置编码</span>
+  </nav>
+
+  <header class="page-header">
+    <span class="tag tag-surface">LLM 基础</span>
+    <h1>位置编码演进：Sinusoidal → RoPE → ALiBi</h1>
+    <p class="subtitle">Attention 是"一把抓"所有词的集合操作，本身<strong>分不清谁先谁后</strong>。位置编码就是给模型补上"顺序感"。这一章讲清每一代<strong>怎么做、为什么换、各自的死穴</strong>，以及为什么现在能撑 128K+。零公式，但把"旋转得到相对距离"这种关键直觉讲到能复述。</p>
+    <a class="depth-toggle" href="deep.html">更深一层：RoPE 完整推导/长度外推数学/Attention Sink &rarr;</a>
+  </header>
+
+  <section class="step">
+    <span class="step-label">为什么</span>
+    <h2>没有位置信息，"I love AI" = "AI love I"</h2>
+    <p class="lead">回顾 <a href="../02_self_attention/index.html" style="color:var(--ac)">第 2 章</a>：attention 算的是"每个词和每个词的关系分数"，<strong>把词的顺序打乱，这些两两分数完全不变</strong>。也就是说，纯 attention 眼里 "I love AI" 和 "AI love I" 是同一坨词的集合。但语言里顺序是有意义的（"狗咬人" ≠ "人咬狗"）。所以必须额外给每个词注入"它排第几 / 它和别人隔多远"的信号。</p>
+    <p>有两条根本不同的路线，记住这个区分，后面全是围着它转：</p>
+    <ul>
+      <li><strong>绝对位置：</strong>告诉模型"你是第 5 个词"。</li>
+      <li><strong>相对位置：</strong>告诉模型"你在我左边 3 个"。</li>
+    </ul>
+    <p>现代模型几乎都偏向<strong>相对位置</strong>，因为语言里"隔多远"比"绝对座次"更有用——"not" 在动词<strong>前面一个</strong>会否定它，不管这个动词是全句第 3 个还是第 30 个。</p>
+  </section>
+
+  <section class="step">
+    <span class="step-label">第一代</span>
+    <h2>Sinusoidal（正弦）：用一组不同转速的"钟表指针"编码位置</h2>
+    <p class="lead">原版 Transformer 的做法：给每个位置算一个固定向量，<strong>加</strong>到词向量上。这个向量怎么来？用一组<strong>频率不同的正弦/余弦波</strong>在该位置上取值。</p>
+    <div class="callout"><strong>直觉（钟表指针）：</strong>想象一排指针，有的转得快（秒针，几个词就转一圈）、有的转得慢（时针，几百个词才转一圈）。每个位置对应所有指针的一组角度，组合起来<strong>唯一</strong>。快指针刻画"近处的精细位置"，慢指针刻画"全局的大致位置"——就像看时钟你同时用时针和分针定位。模型理论上能从这些波的相位差里<strong>推出两个词隔多远</strong>。</p></div>
+    <p><strong>死穴：</strong>它是<strong>固定不学</strong>的绝对编码，实践中对<strong>超出训练长度的位置泛化很差</strong>——训练时只见过位置 0–4096，喂到第 8000 个词时，那段波形模型从没"见过怎么用"，表现就崩。</p>
+    <p class="note">还有一种第一代变体：<strong>learned positional embedding（学出来的位置向量，GPT-2/BERT 用）</strong>——直接给每个位置学一个向量。问题更直接：位置数是<strong>写死</strong>的，训练时定了 1024 个位置，第 1025 个词<strong>根本没有对应向量</strong>，外推能力为零。</p>
+  </section>
+
+  <section class="step">
+    <span class="step-label">第二代（主流）</span>
+    <h2>RoPE（旋转位置编码）：为什么旋转就能得到"相对距离"</h2>
+    <p class="lead">RoPE 是 Llama / Qwen / DeepSeek 等几乎所有现代开源模型的选择。它不"加"位置向量，而是<strong>按位置把 Q 和 K 向量旋转一个角度</strong>（角度和位置成正比：第 1 个词转一点点，第 100 个词转很多）。</p>
+    <div class="worked">
+      <h4>关键直觉：为什么旋转后注意力只看"相对距离"</h4>
+      attention 分数靠 Q·K 的点积。两个向量做点积，结果取决于它们的<strong>夹角</strong>。<br>
+      现在把位置 m 的 Q 转 m 个单位角度、位置 n 的 K 转 n 个单位角度——它们之间的<strong>夹角差正好是 (m−n)</strong>，也就是<strong>两个词的相对距离</strong>！<br>
+      → 所以 RoPE 编出的注意力分数<strong>只跟"隔多远"有关，跟"绝对在第几位"无关</strong>。把整句话整体平移，分数不变——这正是我们想要的相对位置性质。
+    </div>
+    <p>和 Sinusoidal 一样，RoPE 也用<strong>不同转速</strong>给不同维度对编码（快的管近处精细、慢的管远处），所以注意力会<strong>随距离自然衰减</strong>（隔得越远、旋转累积越多、相关性自然降低），这符合语言直觉。</p>
+    <div class="callout"><strong>为什么 RoPE 成了事实标准：</strong>① 把相对位置直接编进注意力，不占词向量维度；② 距离衰减符合语言；③ <strong>可外推</strong>——通过调参就能撑到训练时没见过的长度（下一节）。正好契合"上下文越做越长"的趋势。</div>
+  </section>
+
+  <section class="step">
+    <span class="step-label">另一条路</span>
+    <h2>ALiBi 与 NoPE</h2>
+    <p><strong>ALiBi：</strong>更暴力——不动 Q/K 向量，直接在<strong>注意力分数上按距离加一个线性惩罚</strong>（越远，分数被扣得越多）。简单、天生可外推（惩罚是按距离算的，多长都能算），部分模型采用。</p>
+    <p><strong>NoPE（No Positional Encoding，较新的发现）：</strong>研究发现 <strong>decoder-only + 因果掩码</strong>的模型，<strong>不加任何显式位置编码也能隐式学到位置</strong>——因为因果掩码本身打破了对称性（第 1 个词只能看到自己，第 5 个词能看到 5 个，"能看到几个"就泄露了位置）。这说明位置信息的来源不止一种。实际生产仍以 RoPE 为主，但 NoPE 是个会被追问的有意思的点。</p>
+  </section>
+
+  <section class="step">
+    <span class="step-label">长上下文</span>
+    <h2>为什么现在能 128K+：长度外推三招</h2>
+    <p class="lead">模型训练时只见过有限长度（如 4K/8K），直接喂更长会崩（位置信号跑到没训练过的区域）。让 RoPE 撑到远超训练长度，主要有三招，理解它们各自在干什么：</p>
+    <table class="comparison">
+      <tr><th>方法</th><th>在干什么</th></tr>
+      <tr><td><strong>Position Interpolation（位置插值，PI）</strong></td><td>把超长的位置"<strong>压缩</strong>"回训练见过的范围——比如要处理 8K 但只训练过 4K，就把每个位置乘 0.5 塞回 0–4K 区间。简单，但精度有损，通常要少量微调</td></tr>
+      <tr><td><strong>NTK-aware 缩放</strong></td><td>不是均匀压缩，而是<strong>高频（近处精细）少动、低频（远处）多动</strong>，保住近处分辨率。常常<strong>免训练</strong>就能扩一截</td></tr>
+      <tr><td class="highlight"><strong>YaRN</strong></td><td>NTK 的改进版，分频段做不同处理 + 少量微调，是目前扩上下文的常用方案，效果和效率都好</td></tr>
+    </table>
+    <p>另一个工程上最直接的办法是<strong>调大 RoPE 的 base frequency（旋转基数）</strong>：把基数从 1 万调到几十万，让位置信号在更长范围内不"绕回来重复"。Llama 3 上 128K 就用了这类做法。</p>
+    <div class="callout callout-warn"><strong>必须分清两件事：</strong>位置编码解决"<strong>能不能把 128K 放进去</strong>"；它<strong>不</strong>解决"<strong>放进去的中间部分会不会被忽略</strong>"——那是 <a href="../27_prompt_engineering/index.html" style="color:var(--ac)">lost in the middle / context rot</a>。"支持 128K" ≠ "128K 都用得好"。面试别把这两个混为一谈。</div>
+  </section>
+
+  <section class="concept">
+    <h2>面试会这么问</h2>
+    <div class="interview-qa" onclick="this.classList.toggle('open')">
+      <div class="question">为什么需要位置编码？attention 自己不知道顺序吗？</div>
+      <div class="answer"><p>不知道。attention 算的是两两关系分数，<strong>打乱词序这些分数不变</strong>，所以纯 attention 眼里 "I love AI" 和 "AI love I" 是同一个词集合。位置编码就是额外注入"排第几/隔多远"的信号。两条路线：绝对位置（第几个）和相对位置（隔多远），现代模型偏相对，因为"隔多远"比"绝对座次"更符合语言。</p></div>
+    </div>
+    <div class="interview-qa" onclick="this.classList.toggle('open')">
+      <div class="question">RoPE 为什么比 Sinusoidal / learned PE 好？旋转怎么就得到相对位置了？</div>
+      <div class="answer"><p>RoPE 按位置把 Q/K <strong>旋转</strong>一个正比于位置的角度。点积取决于夹角，位置 m 的 Q 转 m、位置 n 的 K 转 n，<strong>夹角差正好是 m−n（相对距离）</strong>——所以注意力分数只看"隔多远"、整句平移不变，且随距离自然衰减、<strong>可外推</strong>。Sinusoidal 是固定绝对编码、超训练长度泛化差；learned PE 位置数写死、外推为零。</p></div>
+    </div>
+    <div class="interview-qa" onclick="this.classList.toggle('open')">
+      <div class="question">现在的模型怎么做到 128K 上下文？</div>
+      <div class="answer"><p>位置编码侧靠 <strong>RoPE + 长度外推</strong>：调大 base frequency，或用 <strong>位置插值（PI）/ NTK-aware / YaRN</strong> 把超长位置缩放回训练范围（YaRN 是常用方案）。再配合 <a href="../05_flash_attention/index.html" style="color:var(--ac)">FlashAttention</a>（长序列算得动）+ <a href="../06_kv_cache/index.html" style="color:var(--ac)">KV cache 优化</a>（放得下）。是算法+系统+显存三方合力，且"支持 128K"不等于"128K 都用得好"（lost in the middle）。</p></div>
+    </div>
+    <div class="interview-qa" onclick="this.classList.toggle('open')">
+      <div class="question">不加位置编码模型就一定不行吗？</div>
+      <div class="answer"><p>不一定。<strong>NoPE</strong> 研究发现，decoder-only + 因果掩码的模型<strong>不加显式位置编码也能隐式学到位置</strong>——因为因果掩码让"第 k 个词能看到 k 个词"，"能看到几个"本身就泄露了位置信息。这说明位置来源不止一种。但生产仍以 RoPE 为主，NoPE 更多是研究层面的有趣发现。</p></div>
+    </div>
+  </section>
+
+  <section class="concept">
+    <h2>别说错的话</h2>
+    <table class="comparison">
+      <tr><th>别这么说</th><th>为什么错</th></tr>
+      <tr><td class="bad">RoPE 的周期是固定的 N 个 token</td><td>每个维度对的旋转频率不同（快慢指针），不存在统一周期。</td></tr>
+      <tr><td class="bad">位置编码都是加在词向量/分数上的</td><td>加在词向量上是 Sinusoidal/learned；ALiBi 加在分数上；RoPE 是<strong>旋转 Q/K</strong>，不是加。</td></tr>
+      <tr><td class="bad">RoPE 是绝对位置编码</td><td>它通过旋转实现<strong>相对</strong>位置——分数只看相对距离、整句平移不变。</td></tr>
+      <tr><td class="bad">支持 128K 就等于能可靠用 128K</td><td>有 lost in the middle，长上下文中间信息利用率低；位置编码不解决这个。</td></tr>
+      <tr><td class="bad">扩上下文就是把窗口参数调大</td><td>要做长度外推（PI/NTK/YaRN 或调 base），否则直接喂超长会崩。</td></tr>
+    </table>
+  </section>
+
+  <section class="sources">
+    <h2>Sources</h2>
+    <ul>
+      <li data-idx="1"><a href="https://arxiv.org/abs/2104.09864">Su et al., "RoFormer: RoPE", 2021</a></li>
+      <li data-idx="2"><a href="https://arxiv.org/abs/2108.12409">Press et al., "ALiBi", 2021</a></li>
+      <li data-idx="3"><a href="https://arxiv.org/abs/2309.00071">Peng et al., "YaRN: Efficient Context Window Extension", 2023</a></li>
+    </ul>
+  </section>
+
+  <nav class="page-nav">
+    <a href="../02_self_attention/index.html"><span class="nav-label">&larr; 上一章</span><span class="nav-title">Self-Attention</span></a>
+    <a class="next" href="../04_attention_variants/index.html"><span class="nav-label">下一章 &rarr;</span><span class="nav-title">Attention 变体</span></a>
+  </nav>
+
+</div>
+</body>
+</html>

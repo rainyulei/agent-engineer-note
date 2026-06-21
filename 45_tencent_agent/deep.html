@@ -1,0 +1,261 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>腾讯 Agent 二面 · Deep</title>
+  <link rel="stylesheet" href="../assets/style.css">
+</head>
+<body>
+<div class="container">
+
+  <nav class="breadcrumb">
+    <a href="../index.html">Index</a>
+    <span class="sep">/</span>
+    <a href="index.html">45 腾讯 Agent 二面</a>
+    <span class="sep">/</span>
+    <span>Deep</span>
+  </nav>
+
+  <header class="page-header">
+    <span class="tag tag-deep">Deep</span>
+    <h1>腾讯 Agent 二面 · 路径震荡 / 状态机容错 / 并发调度 / AI 面试官设计</h1>
+    <p class="subtitle">Surface 讲了"怎么答"，这里补<strong>数学定义、算法实现、状态机形式化</strong>——面试追问"能不能再深一步"时的弹药。</p>
+    <a class="depth-toggle" href="index.html">&larr; 回到 Surface：面经全题答案</a>
+  </header>
+
+  <!-- §1 路径震荡 -->
+  <section class="step">
+    <span class="step-label">§1 路径震荡形式化</span>
+    <h2>定义、检测、缓解</h2>
+
+    <div class="math">
+      <strong>形式定义</strong>：令 P_t 为第 t 步 agent 生成的计划序列（有序步骤列表）。路径震荡 = 存在窗口 [t, t+w] 使得<br>
+      <code>EditDistance(P_t, P_{t+2}) &lt; EditDistance(P_t, P_{t+1})</code><br>
+      即：跳过一步后计划反而更接近之前——规划在"来回跳"。
+    </div>
+
+    <div class="worked">
+      <h4>检测算法：滑动窗口 + 编辑距离</h4>
+      <strong>步骤序列化</strong>：把每步计划编码为 action token 序列 S_t。<br>
+      <strong>震荡频率</strong>：F_osc = |{t : Levenshtein(S_t, S_{t+2}) &lt; Levenshtein(S_t, S_{t+1})}| / (T-2)。<br>
+      F_osc &gt; 0.3 判定震荡（经验阈值，需按领域 tune）。<br>
+      <strong>轻量近似</strong>：如果计划只是步骤列表，用 Jaccard 距离代替 Levenshtein——集合比较 O(n) 够快。
+    </div>
+
+    <div class="worked">
+      <h4>缓解机制：三层防线</h4>
+      <strong>① Plan Freezing（计划冻结）</strong><br>
+      生成计划后设 <code>freeze_window = K</code> 步。窗口内仅允许<strong>参数微调</strong>（如工具参数），禁止结构性修改（增删步骤）。冻结解除条件：连续 M 步执行失败 OR 外部信号（用户中断）。<br>
+      <strong>② Commitment Level（分层承诺度）</strong><br>
+      顶层目标 commitment=HARD（只有人工或严重异常才能改）；中层子计划 commitment=FIRM（K 步窗口冻结）；底层工具选择 commitment=SOFT（每步可调）。<br>
+      <strong>③ Decision Journal（决策日志约束）</strong><br>
+      每次规划变更必须写入 journal：<code>{reason, old_plan_hash, new_plan_hash, failed_paths[]}</code>。下次规划时 failed_paths 作为<strong>负约束</strong>注入 prompt（"不要再走 X 路径，原因：…"）。
+    </div>
+
+    <div class="code-block">
+# 震荡检测伪代码
+def detect_oscillation(plan_history, window=5, threshold=0.3):
+    osc_count = 0
+    for t in range(len(plan_history) - 2):
+        d_next = edit_distance(plan_history[t], plan_history[t+1])
+        d_skip = edit_distance(plan_history[t], plan_history[t+2])
+        if d_skip < d_next:
+            osc_count += 1
+    return osc_count / (len(plan_history) - 2) > threshold
+    </div>
+  </section>
+
+  <!-- §2 Summary 节点 -->
+  <section class="step">
+    <span class="step-label">§2 Summary 节点工程</span>
+    <h2>压缩率、信息损失、选型</h2>
+
+    <div class="math">
+      <strong>压缩率</strong>：CR = len(summary_tokens) / len(source_tokens)。生产目标 CR ∈ [0.05, 0.15]。<br>
+      <strong>信息保留率</strong>：用 downstream task accuracy 度量——A(with_summary) / A(with_full_source)。可接受 ≥ 0.92。<br>
+      <strong>信息损失风险</strong>：L = 1 - (关键实体召回率)。关键实体 = 任务相关的实体/数字/结论。
+    </div>
+
+    <div class="worked">
+      <h4>Extractive vs Abstractive 选型</h4>
+      <table class="comparison">
+        <tr><th>维度</th><th>Extractive（抽取）</th><th>Abstractive（生成）</th></tr>
+        <tr><td>保真度</td><td>高（原文句子）</td><td>可能幻觉</td></tr>
+        <tr><td>压缩率</td><td>CR ~0.2（上限）</td><td>CR 可到 0.05</td></tr>
+        <tr><td>成本</td><td>低（无需 LLM）</td><td>高（需 LLM 调用）</td></tr>
+        <tr><td>适用</td><td>数字/引用密集、不容许幻觉</td><td>多源融合、需重组织</td></tr>
+      </table>
+      <strong>实践</strong>：agent 链路中 Summary 节点通常用 <strong>abstractive（LLM 生成）</strong>——因为上游多源异构、需要统一语言。但对数字/ID 等关键字段做<strong>后校验</strong>：抽取原文中的 entity 列表，检查 summary 是否保留了全部关键 entity。未保留 → 追加到 summary 末尾。
+    </div>
+  </section>
+
+  <!-- §3 动态容错 -->
+  <section class="step">
+    <span class="step-label">§3 动态容错状态机</span>
+    <h2>Circuit Breaker / 指数退避 / 状态转移</h2>
+
+    <div class="math">
+      <strong>Agent 执行状态机</strong>（5 states）：<br>
+      PLANNING → EXECUTING → EVALUATING → (SUCCESS | RECOVERING)<br>
+      RECOVERING → PLANNING（重规划）| DEGRADED（降级完成）<br>
+      转移条件：EXECUTING→EVALUATING 每步自动；EVALUATING→RECOVERING 当 step_result.success == false 且 retry_count &gt; max_retries。
+    </div>
+
+    <div class="worked">
+      <h4>Circuit Breaker 三态模型</h4>
+      <strong>CLOSED</strong>（正常）→ 连续 N 次失败 → <strong>OPEN</strong>（熔断，快速失败）→ 经过 timeout_duration → <strong>HALF-OPEN</strong>（试探性放一个请求）→ 成功 → CLOSED / 失败 → OPEN。<br>
+      Agent 场景参数：N=3（LLM API 连续 3 次 5xx）、timeout=30s、half-open 只放 1 个请求。<br>
+      <strong>与降级的联动</strong>：OPEN 状态下 agent 不死等，而是切 fallback 模型（如主模型 GPT-4o → 备用 Claude Haiku）或返回缓存结果。
+    </div>
+
+    <div class="math">
+      <strong>指数退避 + Jitter</strong>：<br>
+      <code>delay = min(base * 2^attempt + random(0, jitter), max_delay)</code><br>
+      典型值：base=1s, jitter=500ms, max_delay=30s。<br>
+      <strong>为什么加 jitter</strong>：无 jitter 时大量 agent 实例同时重试（thundering herd）→ 再次打爆下游。Jitter 把重试打散。
+    </div>
+
+    <div class="code-block">
+# 状态机 + circuit breaker 伪代码
+class AgentExecutor:
+    state = PLANNING
+    breaker = CircuitBreaker(fail_threshold=3, timeout=30)
+
+    async def run_step(self, step):
+        if self.breaker.state == OPEN:
+            return self.fallback(step)  # 降级
+        try:
+            result = await self.breaker.call(step.execute)
+            self.state = EVALUATING
+            return result
+        except CircuitOpenError:
+            self.state = RECOVERING
+            return self.degrade_or_replan()
+    </div>
+  </section>
+
+  <!-- §4 并发调度 -->
+  <section class="step">
+    <span class="step-label">§4 并发调度数学</span>
+    <h2>事件循环 / 背压 / 优先级防饥饿</h2>
+
+    <div class="worked">
+      <h4>异步 Agent 调度模型</h4>
+      Agent 是 IO-bound（等 LLM API 占 &gt;95% 时间）。单线程事件循环（asyncio/tokio）调度上千并发 agent：<br>
+      <strong>协程</strong>发起 LLM 调用 → yield 让出执行权 → 事件循环切换到其他就绪协程 → IO 完成时回调恢复。<br>
+      <strong>并发上限</strong>不由线程数决定，而由下游 rate limit 决定：<code>max_concurrent = RPM / (avg_calls_per_task * 60 / avg_task_duration_sec)</code>。
+    </div>
+
+    <div class="math">
+      <strong>背压（Backpressure）实现</strong>：<br>
+      用 <strong>Semaphore</strong> 控制对每个下游服务的并发：<code>sem = asyncio.Semaphore(N)</code>。<br>
+      动态调整 N：监控下游 p99 延迟，若 p99 &gt; threshold → N = max(1, N * 0.7)；若 p99 &lt; target → N = min(max_N, N + 1)。<br>
+      <strong>Little's Law 校验</strong>：L = λ × W（在系统中的平均数 = 到达率 × 平均停留时间）。若 L 持续超过 sem 容量 → 队列堆积 → 需要拒绝或降级。
+    </div>
+
+    <div class="worked">
+      <h4>优先级队列 + 防饥饿</h4>
+      <strong>问题</strong>：高优先级 agent（交易风控）占满所有 LLM 槽位 → 低优先级（报表生成）永远排不上。<br>
+      <strong>解法：Weighted Fair Queuing</strong>——每个优先级有保底配额（如 critical:60%, normal:30%, low:10%）。即使 critical 队列满，normal/low 仍有 30%/10% 槽位可用。<br>
+      <strong>Aging</strong>：低优先级任务等待超过 T_age → 优先级自动提升一级，防无限饥饿。<br>
+      <strong>抢占</strong>：仅当 critical 队列有任务且其保底配额已用完时，才从 low 配额中抢占——抢占时等当前 step 完成（不中断 LLM 调用），下一步开始前让出。
+    </div>
+  </section>
+
+  <!-- §5 Skill Token 优化 -->
+  <section class="step">
+    <span class="step-label">§5 Skill Token 优化</span>
+    <h2>Prompt Caching 交互 / 工具描述压缩 / 动态加载</h2>
+
+    <div class="worked">
+      <h4>与 Prompt Caching 的协同</h4>
+      Provider prompt cache（Anthropic/OpenAI）缓存 prefix 匹配的 token。Skill 设计启示：<br>
+      <strong>① 把不变部分放前面</strong>：system prompt → Skill 元数据 → 工具 schema → 动态上下文。前三块不变，能命中 cache。<br>
+      <strong>② 工具描述不要随机排序</strong>：保持工具列表顺序稳定，否则 prefix 不匹配 → cache miss。<br>
+      <strong>③ 量化</strong>：Anthropic cache 对 1024+ token prefix 有效，命中时 input 计费降 90%。一个 Skill 的工具 schema ~800 token，加 system prompt ~400 token，正好超过阈值 → 几乎每次都能命中。
+    </div>
+
+    <div class="worked">
+      <h4>工具描述压缩</h4>
+      <strong>问题</strong>：30 个工具 × 平均 200 token/tool = 6000 token 常驻上下文。<br>
+      <strong>压缩策略</strong>：<br>
+      ① <strong>分级加载</strong>：只放当前阶段相关的 top-5 工具全描述，其余只放一句话摘要（~20 token/tool）→ 总量从 6000 降到 ~1400。<br>
+      ② <strong>动态工具检索</strong>：根据当前 user message embedding，从工具库中 retrieve top-K 相关工具，只注入这 K 个。K=5 通常够。<br>
+      ③ <strong>参数 schema 简化</strong>：去掉 optional 参数的 examples/description（模型已经从参数名推断），只保留 required 参数的完整说明。实测可省 30-40% tool token。
+    </div>
+
+    <div class="worked">
+      <h4>动态加载 vs 静态加载</h4>
+      <table class="comparison">
+        <tr><th></th><th>静态（全量注入）</th><th>动态（按需检索）</th></tr>
+        <tr><td>Token 成本</td><td>高，随工具数线性增长</td><td>恒定（top-K）</td></tr>
+        <tr><td>工具选择准确率</td><td>高（模型看到全部）</td><td>依赖检索质量</td></tr>
+        <tr><td>Cache 命中</td><td>高（列表固定）</td><td>低（列表变化）</td></tr>
+        <tr><td>适用</td><td>工具 ≤10 个</td><td>工具 &gt;10 个</td></tr>
+      </table>
+      <strong>混合策略</strong>：核心工具（≤5）静态常驻 + 其余动态检索，兼顾 cache 和 token。
+    </div>
+  </section>
+
+  <!-- §6 AI 面试官设计 -->
+  <section class="step">
+    <span class="step-label">§6 AI 面试官系统设计</span>
+    <h2>架构 / Eval Pipeline / 反作弊</h2>
+
+    <div class="worked">
+      <h4>四 Agent 架构详解</h4>
+      <table class="comparison">
+        <tr><th>Agent</th><th>输入</th><th>输出</th><th>关键约束</th></tr>
+        <tr><td><strong>Interviewer</strong></td><td>题库 + 当前状态</td><td>下一个问题/追问</td><td>追问深度 ≤3、方向不偏离考察点</td></tr>
+        <tr><td><strong>Evaluator</strong></td><td>候选人回答 + 评分 rubric</td><td>结构化评分 JSON</td><td>必须引用 rubric 条目，禁止自由发挥</td></tr>
+        <tr><td><strong>Probing-Decision</strong></td><td>评分 + 对话历史</td><td>追问/换题/结束</td><td>同一考察点连续低分 → 换题；总时间预算</td></tr>
+        <tr><td><strong>Summarizer</strong></td><td>全部评分 + 对话</td><td>最终报告</td><td>必须列出每题得分 + 关键证据引用</td></tr>
+      </table>
+      <strong>协调机制</strong>：共享状态对象 <code>{current_q_idx, scores[], time_budget, follow_up_count}</code>，每轮由 Probing-Decision 更新状态并决定下一步动作。
+    </div>
+
+    <div class="worked">
+      <h4>Eval Pipeline（评分一致性保证）</h4>
+      <strong>① Rubric-grounded scoring</strong>：每题预设 3-5 个考察维度，每维度有 0/1/2 三档标准描述。Evaluator 必须输出 JSON：<code>{dimension: score, evidence: "候选人原话片段"}</code>。<br>
+      <strong>② Calibration</strong>：用 50 条标注好的真实回答做 few-shot calibration set，上线前验证 Evaluator 的 Cohen's Kappa ≥ 0.7（与人类评分的一致性）。<br>
+      <strong>③ 双盲复核</strong>：对关键岗位，同一回答由两个独立 Evaluator 实例打分（不同 temperature），差异 &gt;1 分触发第三方仲裁（更强模型或人工）。
+    </div>
+
+    <div class="worked">
+      <h4>反作弊设计</h4>
+      <strong>① 时间特征</strong>：记录每个回答的 response_time。简单题回答时间异常短（&lt;3s for 复杂题）→ 标记疑似搜索/GPT 辅助。<br>
+      <strong>② 语言一致性</strong>：对比追问前后的用词复杂度/风格（perplexity 突变检测）。前面说大白话、追问后突然术语密集 → 可疑。<br>
+      <strong>③ 追问穿透</strong>：对高分回答自动追问实现细节/edge case。背答案的人追问两层就露馅。<br>
+      <strong>④ 不做硬判定</strong>：以上信号汇总为 <code>suspicion_score</code>，附在报告里供人类面试官参考，不自动拒绝。
+    </div>
+  </section>
+
+  <section class="concept">
+    <h2>面试追问弹药</h2>
+    <div class="interview-qa" onclick="this.classList.toggle('open')">
+      <div class="question">路径震荡怎么量化检测？阈值怎么定？</div>
+      <div class="answer"><p>用滑动窗口计算相邻计划的编辑距离：若 P_t 和 P_{t+2} 的距离反而小于 P_t 和 P_{t+1}（说明"跳回去了"），记为一次震荡。震荡频率 F_osc = 震荡次数/(总步数-2)。阈值 0.3 是经验值——需要在你的 domain 上用 eval set 调。轻量做法：用 Jaccard 距离代替 Levenshtein。</p></div>
+    </div>
+    <div class="interview-qa" onclick="this.classList.toggle('open')">
+      <div class="question">Circuit Breaker 在 Agent 里怎么用？和普通微服务有什么区别？</div>
+      <div class="answer"><p>三态模型一样（CLOSED→OPEN→HALF-OPEN），区别在于 Agent 的 OPEN 状态不是简单返回错误，而是<strong>触发降级策略</strong>：切备用模型 / 用缓存结果 / 跳过当前步进入下一步。另外 Agent 的"一次调用"可能是多步，所以 breaker 粒度要细到<strong>单步工具调用</strong>而非整个任务。Half-open 时只放一个探测请求，成功才恢复。</p></div>
+    </div>
+    <div class="interview-qa" onclick="this.classList.toggle('open')">
+      <div class="question">背压怎么实现？动态调 Semaphore 的依据是什么？</div>
+      <div class="answer"><p>用 asyncio.Semaphore(N) 控制对下游并发。动态调整依据：监控下游 p99 延迟——p99 超 threshold 说明下游压力大，缩 N（N*=0.7）；p99 回到 target 以下，扩 N（N+=1）。用 Little's Law（L=λW）校验：若在系统中的请求数持续超 sem 容量，说明队列在堆积，需要主动拒绝或降级而非无限排队。</p></div>
+    </div>
+    <div class="interview-qa" onclick="this.classList.toggle('open')">
+      <div class="question">AI 面试官的评分一致性怎么保证？</div>
+      <div class="answer"><p>三层：① Rubric-grounded——每题预设维度+三档描述，Evaluator 必须输出结构化 JSON 并引用候选人原话作为证据；② 上线前用 50 条标注集做 calibration，要求 Cohen's Kappa ≥ 0.7；③ 关键岗位双盲复核（两个独立实例打分，差异大触发仲裁）。核心：约束 LLM 的自由度，让它"按 rubric 判定"而非"凭感觉打分"。</p></div>
+    </div>
+  </section>
+
+  <nav class="page-nav">
+    <a href="index.html"><span class="nav-label">&larr; Surface</span><span class="nav-title">腾讯 Agent 二面（全题答案）</span></a>
+    <a class="next" href="../46_agent_wallet/index.html"><span class="nav-label">下一篇 &rarr;</span><span class="nav-title">Agent 钱包行业格局</span></a>
+  </nav>
+
+</div>
+</body>
+</html>

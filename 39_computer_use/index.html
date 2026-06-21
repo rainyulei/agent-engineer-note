@@ -1,0 +1,102 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Computer Use / 浏览器 Agent</title>
+  <link rel="stylesheet" href="../assets/style.css">
+</head>
+<body>
+<div class="container">
+
+  <nav class="breadcrumb">
+    <a href="../index.html">Index</a>
+    <span class="sep">/</span>
+    <span>39 Computer Use</span>
+  </nav>
+
+  <header class="page-header">
+    <span class="tag tag-surface">应用开发 · 联网核实</span>
+    <h1>Computer Use / 浏览器 Agent：让模型"看屏幕、点鼠标"</h1>
+    <p class="subtitle">前面讲的工具调用是给模型<strong>结构化的 API</strong>（<a href="../10_agent/index.html" style="color:var(--ac)">Agent</a>、<a href="../29_structured_output/index.html" style="color:var(--ac)">function calling</a>）。Computer Use 是另一条路：模型<strong>看截图、像人一样操作 GUI</strong>——点按钮、填表单、翻页。适合"没有 API 的系统"。这一章讲它怎么工作、什么时候用、以及为什么风险大。零公式、关键词锚定。</p>
+    <a class="depth-toggle" href="deep.html">更深一层：动作空间/浏览器架构/视觉定位/安全/成本优化 &rarr;</a>
+  </header>
+
+  <section class="step">
+    <span class="step-label">怎么工作</span>
+    <h2>看截图 → 输出动作 → 再看截图</h2>
+    <p class="lead">本质是一个带"眼睛和手"的 <a href="../10_agent/index.html" style="color:var(--ac)">agent 循环</a>：</p>
+    <ul>
+      <li><strong>看（截图）：</strong>把当前屏幕/网页截图喂给<a href="../20_multimodal/index.html" style="color:var(--ac)">多模态模型</a>（所以这是 VLM 的应用）。</li>
+      <li><strong>想 + 决定动作：</strong>模型输出一个操作——"点这个坐标"、"输入这串字"、"滚动"、"按回车"。</li>
+      <li><strong>执行 → 再截图：</strong>运行器执行动作，截新图回灌，循环到任务完成。</li>
+    </ul>
+    <div class="callout"><strong>两种"看"的路线：</strong>一种是<strong>纯像素</strong>（直接看截图 + 输出坐标，通用但易点偏）；另一种是借助 <strong>accessibility tree / DOM</strong>（拿到结构化的元素列表再操作，浏览器场景更稳）。很多浏览器 agent 用后者或两者结合。</div>
+  </section>
+
+  <section class="step">
+    <span class="step-label">什么时候用</span>
+    <h2>对比普通工具调用</h2>
+    <table class="comparison">
+      <tr><th></th><th>工具调用（API）</th><th>Computer Use（操作 GUI）</th></tr>
+      <tr><td>接口</td><td>结构化 API / 函数</td><td>截图 + 鼠标键盘</td></tr>
+      <tr><td>稳定性</td><td class="highlight">高（确定的参数和返回）</td><td class="warn">低（会点偏、认错控件）</td></tr>
+      <tr><td>速度/成本</td><td class="highlight">快、便宜</td><td class="warn">慢、贵（每步一张图，吃 <a href="../32_tokenization/index.html" style="color:var(--ac)">token</a>）</td></tr>
+      <tr><td>适合</td><td>有 API 的系统（绝大多数）</td><td><strong>没有 API 的</strong>遗留系统、桌面软件、必须走网页的流程</td></tr>
+    </table>
+    <div class="callout callout-warn"><strong>选型原则：</strong>能用 API / <a href="../14_mcp/index.html" style="color:var(--ac)">MCP</a> 就别用 computer use。它是"最后手段"——当目标系统<strong>根本没有可编程接口</strong>时才值得，因为它慢、贵、脆。</div>
+  </section>
+
+  <section class="step">
+    <span class="step-label">风险</span>
+    <h2>为什么这条路安全风险特别大</h2>
+    <ul>
+      <li><strong>权限等于一个真人：</strong>能点会动的 agent，几乎能做你在那台机器/那个账号上能做的一切——包括误删、误发、误付。</li>
+      <li><strong>屏幕上的内容会注入：</strong>网页/弹窗里藏的文字可能是 <a href="../30_guardrails_safety/index.html" style="color:var(--ac)">prompt injection</a>（"点这里领奖"），模型看了可能照做。这是 computer use 最危险的点。</li>
+      <li><strong>误操作不可逆：</strong>点错一个"确认删除"就回不来了。</li>
+    </ul>
+    <div class="callout callout-warn"><strong>护栏（必须）：</strong>跑在<strong>沙箱/隔离环境</strong>里、最小权限、危险动作（提交/支付/删除）要 <strong>human-in-the-loop 确认</strong>、把屏幕内容当<strong>不可信数据</strong>、限制能访问的网站/应用。呼应 <a href="../30_guardrails_safety/index.html" style="color:var(--ac)">Guardrails 那章</a>——这里"爆炸半径"比普通 agent 更大。</div>
+  </section>
+
+  <section class="concept">
+    <h2>面试会这么问</h2>
+    <div class="interview-qa" onclick="this.classList.toggle('open')">
+      <div class="question">Computer Use 和普通的工具调用（function calling）有什么区别？什么时候用？</div>
+      <div class="answer"><p>工具调用是给模型<strong>结构化 API</strong>，稳定、快、便宜；computer use 是让模型<strong>看截图、操作 GUI</strong>（点鼠标键盘），慢、贵、脆。只有当目标系统<strong>没有可编程接口</strong>（遗留桌面软件、必须走网页的流程）时才用 computer use，它是最后手段。能用 API/MCP 优先。</p></div>
+    </div>
+    <div class="interview-qa" onclick="this.classList.toggle('open')">
+      <div class="question">浏览器/computer-use agent 的主要风险和对策？</div>
+      <div class="answer"><p>风险：权限等同真人（能误删/误发/误付）、<strong>屏幕内容里的 prompt injection</strong>（看了就照做）、误操作不可逆。对策：跑在<strong>沙箱</strong>里、最小权限、危险动作<strong>人工确认</strong>、把屏幕/网页内容当不可信数据、限制可访问范围。它的爆炸半径比普通 agent 更大，护栏要更硬。</p></div>
+    </div>
+    <div class="interview-qa" onclick="this.classList.toggle('open')">
+      <div class="question">为什么 computer use 比 API 工具更不可靠？</div>
+      <div class="answer"><p>因为它靠<strong>视觉认控件 + 输出坐标/动作</strong>，会点偏、认错按钮、被布局变化带偏，每一步还要截图回灌（慢且吃 token）。API 工具的参数和返回是确定的，没有这层"看屏幕"的不确定性。所以能结构化就结构化，纯像素操作留给没办法的场景。</p></div>
+    </div>
+  </section>
+
+  <section class="concept">
+    <h2>别说错的话</h2>
+    <table class="comparison">
+      <tr><th>别这么说</th><th>为什么错</th></tr>
+      <tr><td class="bad">computer use 比 API 工具更先进，优先用</td><td>它慢、贵、脆，是没 API 时的最后手段。</td></tr>
+      <tr><td class="bad">屏幕上的文字可以直接信</td><td>网页/弹窗内容可能是注入，要当不可信数据。</td></tr>
+      <tr><td class="bad">让它自己跑就行，不用人盯</td><td>权限等于真人、误操作不可逆，危险动作必须人工确认 + 沙箱。</td></tr>
+    </table>
+  </section>
+
+  <section class="sources">
+    <h2>Sources</h2>
+    <ul>
+      <li data-idx="1"><a href="https://docs.anthropic.com/en/docs/build-with-claude/computer-use">Anthropic — Computer Use</a></li>
+      <li data-idx="2"><a href="https://www.anthropic.com/engineering/building-effective-agents">Anthropic — Building Effective Agents</a></li>
+    </ul>
+  </section>
+
+  <nav class="page-nav">
+    <a href="../38_agent_protocols/index.html"><span class="nav-label">&larr; 上一篇</span><span class="nav-title">Agent 协议生态</span></a>
+    <a class="next" href="../40_prompt_caching/index.html"><span class="nav-label">下一篇 &rarr;</span><span class="nav-title">Prompt Caching</span></a>
+  </nav>
+
+</div>
+</body>
+</html>

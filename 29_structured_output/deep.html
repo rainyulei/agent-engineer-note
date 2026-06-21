@@ -1,0 +1,276 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>29 Deep：结构化输出的工程实现</title>
+  <link rel="stylesheet" href="../assets/style.css">
+</head>
+<body>
+<div class="container">
+
+  <nav class="breadcrumb">
+    <a href="../index.html">Index</a>
+    <span class="sep">/</span>
+    <a href="index.html">29 结构化输出</a>
+    <span class="sep">/</span>
+    <span>更深一层</span>
+  </nav>
+
+  <header class="page-header">
+    <span class="tag tag-deep">Deep Dive</span>
+    <h1>结构化输出的工程实现</h1>
+    <p class="subtitle">Surface 讲了三档可靠性和受限解码的直觉。这一页讲<strong>FSM vs CFG 两种实现路线、JSON Schema 怎么编译成状态机、Tool Calling 的内部机制、constrained decoding 对质量的影响（grammar tax）</strong>、以及生产级 schema 设计模式。</p>
+    <a class="depth-toggle" href="index.html">&larr; 回到图解版</a>
+  </header>
+
+  <!-- ═══ 1. FSM vs CFG ═══ -->
+  <section class="concept">
+    <h2>1. 受限解码的实现：FSM vs CFG</h2>
+    <p>Surface 讲了"把非法 token 概率清零"的直觉。具体怎么知道哪些 token 合法？两条技术路线：</p>
+
+    <h3>FSM（有限状态机）路线 &mdash; Outlines</h3>
+    <p>核心思想：把 JSON Schema 编译成一个<strong>正则表达式</strong>，再把正则编译成<strong>确定性有限自动机（DFA）</strong>。DFA 的每个状态对应"当前生成到 JSON 的哪个位置"，状态转移表预先算好"从状态 S 出发，词表里哪些 token 能让自动机合法转移"。</p>
+
+    <div class="code-block">
+      <pre><code># FSM token masking 伪代码（Outlines 核心逻辑）
+# 预计算阶段（一次性，离线）
+dfa = compile_schema_to_regex_to_dfa(json_schema)
+# token_index[state] = {token_id: next_state}
+token_index = {}
+for state in dfa.states:
+    token_index[state] = {}
+    for token_id, token_str in enumerate(vocabulary):
+        next_state = dfa.try_advance(state, token_str)
+        if next_state is not None:  # 合法转移
+            token_index[state][token_id] = next_state
+
+# 推理阶段（每步）
+def mask_logits(logits, current_state):
+    allowed = token_index[current_state]
+    mask = full_neg_inf(len(logits))
+    for tid in allowed:
+        mask[tid] = 0
+    return logits + mask  # 非法 token → -inf → softmax 后 ≈ 0</code></pre>
+    </div>
+
+    <h3>CFG（上下文无关文法）路线 &mdash; llama.cpp GBNF / guidance</h3>
+    <p>JSON 本身是上下文无关语言，正则无法表达<strong>递归嵌套</strong>（如 JSON 里的数组套对象套数组）。CFG 路线用<strong>下推自动机（PDA）</strong>或递归下降解析器，在每一步维护一个解析栈，动态计算当前位置允许的 token。更强大但运行时开销更大。</p>
+
+    <table class="comparison">
+      <tr><th>维度</th><th>FSM（Outlines）</th><th>CFG（GBNF / guidance）</th></tr>
+      <tr><td>表达力</td><td>正则级别，不支持递归嵌套</td><td class="highlight">上下文无关，支持任意嵌套</td></tr>
+      <tr><td>预计算</td><td class="highlight">离线建 index，推理时 O(1) 查表</td><td>无法完全预计算，每步动态解析</td></tr>
+      <tr><td>运行时开销</td><td class="highlight">极低（查表）</td><td>中等（维护解析栈 + 词表扫描）</td></tr>
+      <tr><td>深嵌套 schema</td><td class="bad">正则爆炸，状态数指数增长</td><td class="highlight">天然支持</td></tr>
+      <tr><td>主要实现</td><td>Outlines, vLLM, SGLang</td><td>llama.cpp GBNF, guidance, XGrammar</td></tr>
+    </table>
+
+    <div class="key-point">
+      <span class="label">实践选择</span>
+      <span>扁平 schema（大多数生产场景）用 FSM，预计算后零开销。深嵌套/递归 schema（如 AST、嵌套工具调用）必须用 CFG。OpenAI/Anthropic 的 API 用的是 CFG 变体（服务端实现，对用户透明）。</span>
+    </div>
+  </section>
+
+  <!-- ═══ 2. Schema → FSM 编译 ═══ -->
+  <section class="concept">
+    <h2>2. JSON Schema 怎么编译成状态机</h2>
+    <p>以 <code>{"name": string, "age": integer}</code> 为例，编译成的 DFA 状态转移大致如下：</p>
+
+    <div class="math">
+      <p><strong>状态序列：</strong></p>
+      <p>S0: 期待 <code>{</code> &rarr; S1</p>
+      <p>S1: 期待 key <code>"name"</code> &rarr; S2</p>
+      <p>S2: 期待 <code>:</code> &rarr; S3</p>
+      <p>S3: 期待 string value（<code>"</code> 开头，任意字符，<code>"</code> 结尾）&rarr; S4</p>
+      <p>S4: 期待 <code>,</code>（还有 required 字段）&rarr; S5</p>
+      <p>S5: 期待 key <code>"age"</code> &rarr; S6</p>
+      <p>S6: 期待 <code>:</code> &rarr; S7</p>
+      <p>S7: 期待 integer（数字序列）&rarr; S8</p>
+      <p>S8: 期待 <code>}</code> &rarr; ACCEPT</p>
+    </div>
+
+    <p><strong>关键编译规则：</strong></p>
+    <ul>
+      <li><strong>required 字段：</strong>必须按序出现的 key，编译成线性状态链</li>
+      <li><strong>optional 字段：</strong>对应 epsilon 转移（可跳过），增加分支</li>
+      <li><strong>enum：</strong>value 状态只允许枚举值对应的 token 序列</li>
+      <li><strong>嵌套对象：</strong>FSM 路线需要展开成正则（每多一层嵌套，状态数乘一个因子）；CFG 路线自然递归</li>
+    </ul>
+
+    <div class="callout"><strong>状态爆炸问题：</strong>一个有 10 个 optional 字段的对象，字段排列组合有 10! 种顺序。FSM 要为每种合法排列建状态 &rarr; 状态数爆炸。实践中的解法：① 强制字段顺序（<code>additionalProperties: false</code> + 固定顺序），把组合降到 1；② 限制 optional 字段数量；③ 深嵌套时切换到 CFG。OpenAI 的 structured output 要求 <code>additionalProperties: false</code> 正是为了避免这个爆炸。</div>
+  </section>
+
+  <!-- ═══ 3. Tool Calling 内部实现 ═══ -->
+  <section class="concept">
+    <h2>3. Tool Calling 的内部实现</h2>
+    <p>Function calling 在底层就是结构化输出的一个特例。模型生成的其实是一段符合特定 schema 的 JSON：</p>
+
+    <div class="math">
+      <p><strong>单工具调用：</strong>模型生成 {"name": "tool_name", "arguments": {按工具 schema}}</p>
+      <p><strong>并行工具调用：</strong>模型生成一个数组 [{"name": ..., "arguments": ...}, {"name": ..., "arguments": ...}]</p>
+    </div>
+
+    <table class="comparison">
+      <tr><th>模式</th><th>行为</th><th>实现</th></tr>
+      <tr><td><strong>auto</strong></td><td>模型自己决定调不调、调哪个</td><td>不约束开头 token，模型可以生成普通文本或工具 JSON</td></tr>
+      <tr><td><strong>required / any</strong></td><td>必须调至少一个工具</td><td>强制开头生成工具 JSON 的起始 token（如 <code>[{"name":</code>）</td></tr>
+      <tr><td><strong>forced（指定工具）</strong></td><td>必须调指定的工具</td><td>tool name 直接填入，只对 arguments 做受限解码</td></tr>
+    </table>
+
+    <p><strong>错误恢复流程：</strong></p>
+    <ul>
+      <li>工具执行失败 &rarr; 把错误信息作为 tool_result 返回给模型</li>
+      <li>模型看到错误后可以：修改参数重试、换另一个工具、或向用户报告无法完成</li>
+      <li>关键设计：错误消息要<strong>结构化且可操作</strong>（"参数 date 格式应为 YYYY-MM-DD，实际收到 '明天'"），而不是泛泛的 "tool failed"</li>
+    </ul>
+
+    <div class="key-point">
+      <span class="label">本质</span>
+      <span>Tool calling = 受限解码（保证参数 JSON 合法）+ 特殊 token 或格式标记（区分"普通文本"和"工具调用"）+ 执行循环（调用 &rarr; 结果回灌 &rarr; 继续生成）。理解这个，就理解了为什么 tool calling 的可靠性问题和结构化输出完全一样。</span>
+    </div>
+  </section>
+
+  <!-- ═══ 4. Grammar Tax ═══ -->
+  <section class="concept">
+    <h2>4. Structured Output 对生成质量的影响（Grammar Tax）</h2>
+    <p>受限解码不是免费的。研究发现，constrained decoding 会导致<strong>推理和内容质量下降</strong>，被称为 "grammar tax"：</p>
+
+    <div class="math">
+      <p><strong>机制：</strong>在某一步，模型最想生成的 token t* 可能不在合法集合 A 中</p>
+      <p>被迫选择 t' &isin; A 且 t' &ne; t*，导致后续生成偏离最优路径</p>
+      <p>这种偏离会<strong>累积</strong>：一步被迫走偏 &rarr; 后续上下文变了 &rarr; 更多步被迫偏离</p>
+    </div>
+
+    <table class="comparison">
+      <tr><th>Schema 复杂度</th><th>典型质量影响</th><th>原因</th></tr>
+      <tr><td>扁平、少字段</td><td class="highlight">几乎无影响（&lt;1%）</td><td>大部分 token 是自由文本字段内容，约束只在结构分隔符</td></tr>
+      <tr><td>中等嵌套</td><td>轻微下降（1-3%）</td><td>更多结构 token 被强制，自由度降低</td></tr>
+      <tr><td>深嵌套 + 多 enum</td><td class="bad">明显下降（3-8%）</td><td>大量 token 被约束，模型"想说的话"被截断或改道</td></tr>
+      <tr><td>极复杂（递归 + 多 required）</td><td class="bad">显著下降</td><td>几乎每步都被约束，模型退化为"填表"</td></tr>
+    </table>
+
+    <div class="callout"><strong>缓解策略：</strong>① schema 尽量<strong>扁平</strong>，避免不必要的嵌套；② 自由文本字段（reasoning、description）用 <code>string</code> 类型不加 enum/pattern 约束，给模型"呼吸空间"；③ 用 <strong>CoT-then-answer 模式</strong>（下一节详述）：先让模型在一个不受约束的 string 字段里推理，再在受约束的字段里填结论；④ 复杂结构拆成多次调用，每次 schema 简单。</div>
+  </section>
+
+  <!-- ═══ 5. Schema 设计模式 ═══ -->
+  <section class="concept">
+    <h2>5. 生产级 Schema 设计模式</h2>
+
+    <h3>模式一：CoT-then-Answer（先推理再填表）</h3>
+    <p>在 schema 里加一个 <code>reasoning</code> 字符串字段，让模型先自由推理，再在后续字段里给结构化结论。这样推理过程不受约束，结论部分受约束。</p>
+    <div class="code-block">
+      <pre><code>class Analysis(BaseModel):
+    reasoning: str      # 自由文本，不加约束，让模型充分思考
+    sentiment: Literal["positive", "negative", "neutral"]
+    confidence: float   # 0-1
+    key_phrases: list[str]
+
+# 模型会先在 reasoning 里写分析过程
+# 然后基于自己的分析，填 sentiment/confidence/key_phrases
+# 推理质量不受 grammar tax 影响</code></pre>
+    </div>
+
+    <h3>模式二：Enum + Description（分类任务）</h3>
+    <div class="code-block">
+      <pre><code>class TicketRoute(BaseModel):
+    category: Literal[
+        "billing",      # 账单/支付/退款
+        "technical",    # 技术故障/bug
+        "account",      # 账户管理/密码
+        "feature",      # 功能请求
+        "other"         # 以上都不是
+    ]
+    urgency: Literal["low", "medium", "high", "critical"]
+    summary: str  # 一句话概括，自由文本</code></pre>
+    </div>
+
+    <h3>模式三：流式结构化输出（Partial JSON Parsing）</h3>
+    <p>结构化输出通常要等生成完才能解析完整 JSON。但生产中常需要<strong>流式</strong>展示中间结果：</p>
+    <div class="code-block">
+      <pre><code># 流式解析：用 partial JSON parser 处理不完整 JSON
+# 已收到: {"reasoning": "用户提到了退款，属于billing类别，但
+# 此时 reasoning 字段还没关闭引号，但可以提前展示给用户
+
+# 实现方式：
+# 1. 用容错 JSON parser（如 partial-json-parser）
+# 2. 每收到新 token 就尝试解析
+# 3. 已关闭的字段可以提前使用/展示
+# 4. 未关闭的 string 字段当作"进行中"展示</code></pre>
+    </div>
+
+    <h3>模式四：错误回灌重试</h3>
+    <div class="code-block">
+      <pre><code># 标准重试模式（即使开了 constrained decoding 也需要）
+def get_structured_output(prompt, schema, max_retries=2):
+    for attempt in range(max_retries + 1):
+        result = llm.generate(prompt, response_format=schema)
+        # 语义校验（格式已由 constrained decoding 保证）
+        errors = validate_semantics(result)
+        if not errors:
+            return result
+        # 把错误回灌，让模型修正
+        prompt += f"\n你的上次输出有以下问题：{errors}\n请修正。"
+    raise RetryExhausted(errors)</code></pre>
+    </div>
+
+    <div class="key-point">
+      <span class="label">设计原则</span>
+      <span>① schema 越扁平越可靠；② 把推理放 string 字段、结论放 enum/number 字段；③ 一个 schema 做一件事，复杂任务拆多次调用；④ 永远做语义校验 + 重试。</span>
+    </div>
+  </section>
+
+  <!-- ═══ 面试深追问 ═══ -->
+  <section class="concept">
+    <h2>面试深追问</h2>
+    <div class="interview-qa" onclick="this.classList.toggle('open')">
+      <div class="question">受限解码用 FSM 实现时，预计算 token index 的复杂度是多少？大词汇表怎么办？</div>
+      <div class="answer"><p>预计算复杂度 = <strong>O(|States| x |Vocab| x avg_token_len)</strong>。对每个 DFA 状态，要扫描整个词表（通常 32K-128K token），对每个 token 尝试在 DFA 上走。词表大时这个预计算可能要几秒到几十秒。优化：① <strong>按前缀分组</strong>（trie）减少重复匹配；② 利用 DFA 的结构做<strong>批量转移</strong>；③ <strong>缓存</strong>（同一个 schema 只算一次，存 index 复用）。Outlines 用的就是前缀树 + 缓存。状态数太多（深嵌套/多 optional）时预计算本身就炸了，这是 FSM 路线的硬伤。</p></div>
+    </div>
+    <div class="interview-qa" onclick="this.classList.toggle('open')">
+      <div class="question">为什么深层嵌套的 schema 会导致生成质量下降？从 token 概率角度解释</div>
+      <div class="answer"><p>深嵌套意味着更多的<strong>结构性 token</strong>（括号、逗号、冒号、key 名）必须在特定位置出现。在这些位置，模型的概率分布可能把大量概率给了"更自然"但不合法的 token，被清零后剩余的合法 token 可能概率很低，相当于<strong>强制模型走它认为不太可能的路径</strong>。这种偏离会改变后续上下文，导致<strong>连锁质量下降</strong>。越深嵌套，这种"被迫转向"的次数越多，累积效应越大。扁平 schema 只在少数几个结构点约束，大部分 token 在自由文本字段里不受约束。</p></div>
+    </div>
+    <div class="interview-qa" onclick="this.classList.toggle('open')">
+      <div class="question">function calling 和 structured output 在实现层面有什么区别？</div>
+      <div class="answer"><p>底层<strong>共享同一套受限解码引擎</strong>。区别在于：① <strong>schema 来源</strong>不同（structured output 是用户直接给的 response schema，function calling 是从工具定义的参数 schema 编译的）；② function calling 多了一层<strong>工具选择</strong>（auto 模式下模型先决定调不调、调哪个，这部分的 token 生成可能不受约束或受一个更宽的选择 schema 约束）；③ function calling 有<strong>执行循环</strong>（生成 &rarr; 执行 &rarr; 结果回灌 &rarr; 继续），structured output 是单次生成。本质上 function calling = 工具选择逻辑 + structured output + 执行循环。</p></div>
+    </div>
+    <div class="interview-qa" onclick="this.classList.toggle('open')">
+      <div class="question">如果模型因为 constrained decoding 给出了格式正确但内容错误的输出，怎么检测？</div>
+      <div class="answer"><p>格式正确但语义错误是 constrained decoding 最隐蔽的问题。检测方法：① <strong>业务规则校验</strong>（age 在 0-150 之间、日期不在未来等）；② <strong>LLM-as-judge</strong> 对输出做语义审核（"这个分类结果和输入匹配吗？"）；③ <strong>置信度估计</strong>（看被选 token 的概率，如果模型是被迫选了低概率 token，可以标记 low confidence）；④ <strong>交叉验证</strong>（同一输入跑多次，结果不一致的标记需要人审）。生产中推荐 ① + ③ 组合：规则捕明显错误，概率捕边界 case。</p></div>
+    </div>
+    <div class="interview-qa" onclick="this.classList.toggle('open')">
+      <div class="question">设计一个支持流式解析的结构化输出方案，怎么处理不完整 JSON？</div>
+      <div class="answer"><p>两种方案：① <strong>容错 partial JSON parser</strong>：收到每个新 token 就尝试解析，遇到未闭合的字符串当作进行中、未闭合的对象/数组尝试自动补全。已关闭的字段可以立即使用。库：partial-json-parser、ijson。② <strong>schema-aware streaming</strong>：因为我们知道 schema 结构，可以用状态机跟踪"当前在哪个字段"，字段值完成（遇到逗号或右括号）就立即 emit。好处是不需要反复尝试解析整个 JSON。实践中方案 ② 更可靠，因为它利用了 schema 的先验知识，不依赖启发式补全。</p></div>
+    </div>
+  </section>
+
+  <!-- ═══ 别说错的话 ═══ -->
+  <section class="concept">
+    <h2>别说错的话（Deep 级）</h2>
+    <table class="comparison">
+      <tr><th>别这么说</th><th>为什么错</th></tr>
+      <tr><td class="bad">FSM 能处理任意 JSON Schema</td><td>FSM = 正则，无法表达递归嵌套。深嵌套 schema 要用 CFG（下推自动机）。即使展开成正则，状态数也会爆炸。</td></tr>
+      <tr><td class="bad">constrained decoding 没有质量损失</td><td>有 grammar tax：约束越紧、schema 越复杂，推理质量下降越明显。要用 CoT-then-answer 等模式缓解。</td></tr>
+      <tr><td class="bad">function calling 和 structured output 是完全不同的技术</td><td>底层共享受限解码引擎。function calling = 工具选择 + structured output + 执行循环，不是两套技术。</td></tr>
+      <tr><td class="bad">schema 设计越详细越好，字段越多越精确</td><td>字段越多、嵌套越深，grammar tax 越重、预计算越慢、生成越不稳定。schema 应该尽量扁平、只约束必要的。</td></tr>
+    </table>
+  </section>
+
+  <section class="sources">
+    <h2>Sources</h2>
+    <ul>
+      <li data-idx="1"><a href="https://arxiv.org/abs/2307.09702">Willard & Louf, "Efficient Guided Generation for Large Language Models (Outlines)", 2023</a></li>
+      <li data-idx="2"><a href="https://openai.com/index/introducing-structured-outputs-in-the-api/">OpenAI, "Introducing Structured Outputs in the API", 2024</a></li>
+      <li data-idx="3"><a href="https://arxiv.org/abs/2408.02442">Tam et al., "Let Me Speak Freely? A Study on the Impact of Format Restrictions on LLM Performance", 2024</a></li>
+    </ul>
+  </section>
+
+  <nav class="page-nav">
+    <a href="index.html"><span class="nav-label">&larr; 回到</span><span class="nav-title">图解版</span></a>
+    <a class="next" href="../30_guardrails_safety/index.html"><span class="nav-label">下一篇 &rarr;</span><span class="nav-title">Guardrails 与安全</span></a>
+  </nav>
+
+</div>
+</body>
+</html>

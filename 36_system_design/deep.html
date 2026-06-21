@@ -1,0 +1,371 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>36 Deep：LLM System Design 实战拆解</title>
+  <link rel="stylesheet" href="../assets/style.css">
+</head>
+<body>
+<div class="container">
+
+  <nav class="breadcrumb">
+    <a href="../index.html">Index</a>
+    <span class="sep">/</span>
+    <a href="index.html">36 LLM System Design</a>
+    <span class="sep">/</span>
+    <span>更深一层</span>
+  </nav>
+
+  <header class="page-header">
+    <span class="tag tag-deep">Deep Dive</span>
+    <h1>LLM System Design 实战拆解</h1>
+    <p class="subtitle">Surface 给了四步框架（问约束→画分层→模型路由→算成本/延迟/质量）。这一页讲<strong>面试官追问的深度</strong>：怎么具体估算成本、怎么设计模型路由决策、怎么做延迟拆解和优化、质量保障怎么闭环、以及两道完整设计题的参考答法。</p>
+    <a class="depth-toggle" href="index.html">&larr; 回到图解版</a>
+  </header>
+
+  <!-- ═══ 1. 成本估算 ═══ -->
+  <section class="concept">
+    <h2>1. 成本估算：面试里怎么"算一笔账"</h2>
+    <p>面试官让你设计完系统后必问的一个追问："这个系统每天跑 10 万请求，大概花多少钱？"你需要能当场心算。</p>
+
+    <div class="code-block">
+      <pre><code># 成本估算模板
+# 假设：企业知识库 QA，日均 100K 请求
+
+# 每请求 token 估算
+system_prompt   = 500    # tokens (固定，可 prompt cache)
+retrieved_docs  = 2000   # tokens (RAG 返回 3-5 段)
+user_query      = 100    # tokens
+total_input     = 2600   # tokens/request
+output          = 400    # tokens/request (回答)
+
+# 模型路由分布 (不是所有请求都用贵模型)
+tier_distribution = {
+    "small (haiku级)":  0.60,  # 简单问候/FAQ
+    "medium (sonnet级)": 0.30,  # 标准 QA
+    "large (opus级)":   0.10,  # 复杂推理
+}
+
+# 按 2026 中位价估算 ($/1M tokens)
+pricing = {
+    "small":  {"input": 0.25,  "output": 1.25},
+    "medium": {"input": 3.0,   "output": 15.0},
+    "large":  {"input": 15.0,  "output": 75.0},
+}
+
+# 日成本
+daily_cost = 100_000 * sum(
+    pct * (input_tokens * p["input"] + output * p["output"]) / 1_000_000
+    for (tier, pct), p in zip(tier_distribution.items(), pricing.values())
+)
+# ≈ 100K * (0.6*(2600*0.25+400*1.25) + 0.3*(2600*3+400*15) + 0.1*(2600*15+400*75)) / 1M
+# ≈ 100K * (0.6*0.89 + 0.3*13.8 + 0.1*69) / 1000
+# ≈ 100K * (0.53 + 4.14 + 6.9) / 1000
+# ≈ $1,157/天 ≈ $35K/月
+
+# 加 prompt caching 后 (系统提示命中 90%, 缓存读取 1/10 价)
+# input 里 500 token 的 sys prompt 省 90%: 节约 ≈ 15%
+# 加语义缓存 (30% 请求命中): 再省 30%
+# 最终: ~$18K/月</code></pre>
+    </div>
+
+    <div class="key-point">
+      <span class="label">面试 tip</span>
+      <span>不需要精确到小数。面试官看的是：你<strong>知道要算什么</strong>（input/output 分别算、模型分层、缓存命中率）、会做<strong>数量级估算</strong>，以及<strong>知道怎么降</strong>（路由 + 缓存 + 压缩是三板斧）。</span>
+    </div>
+  </section>
+
+  <!-- ═══ 2. 模型路由决策 ═══ -->
+  <section class="concept">
+    <h2>2. 模型路由：怎么决定哪个请求用哪个模型</h2>
+    <p>Surface 里说了"按难度路由"。面试追问：<strong>怎么判断"难度"？</strong></p>
+
+    <table class="comparison">
+      <tr><th>路由策略</th><th>做法</th><th>优点</th><th>缺点</th></tr>
+      <tr>
+        <td><strong>规则路由</strong></td>
+        <td>按关键词/意图分类（FAQ→小模型，"分析/对比"→大模型）</td>
+        <td>可解释、延迟零</td>
+        <td>覆盖不全、需人工维护</td>
+      </tr>
+      <tr>
+        <td><strong>分类器路由</strong></td>
+        <td>训一个轻量分类器（BERT 级别）预测 query 复杂度，输出路由决策</td>
+        <td class="highlight">准确、快（<5ms）</td>
+        <td>需要标注数据</td>
+      </tr>
+      <tr>
+        <td><strong>级联 (Cascade)</strong></td>
+        <td>先用小模型回答，置信度低才升级到大模型</td>
+        <td>不需要路由模型</td>
+        <td>延迟增加（失败路径走两次）</td>
+      </tr>
+      <tr>
+        <td><strong>LLM-as-router</strong></td>
+        <td>用一个轻量 LLM 判断任务类型再分流</td>
+        <td>灵活</td>
+        <td>本身也花 token</td>
+      </tr>
+    </table>
+
+    <div class="callout"><strong>生产推荐：</strong>规则兜底 + 分类器为主。用历史请求的标注（哪些被大模型处理效果更好）训一个小分类器，覆盖不了的走规则默认中等模型。级联用在对延迟容忍度高的离线场景。</div>
+  </section>
+
+  <!-- ═══ 3. 延迟拆解 ═══ -->
+  <section class="concept">
+    <h2>3. 延迟拆解：用户等的那几秒都花在哪了</h2>
+    <p>面试里画完架构后，面试官问"用户发一条消息到看到回答完成，延迟怎么分布？"你要能拆：</p>
+
+    <div class="diagram">
+      <svg viewBox="0 0 720 180" xmlns="http://www.w3.org/2000/svg" font-family="Inter, sans-serif">
+        <defs><marker id="arr6" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto"><path d="M0 0 L10 5 L0 10z" fill="#30363d"/></marker></defs>
+        <!-- Timeline -->
+        <line x1="30" y1="100" x2="700" y2="100" stroke="#30363d" stroke-width="2"/>
+
+        <!-- Segments -->
+        <rect x="30" y="75" width="70" height="50" rx="4" fill="#58a6ff15" stroke="#58a6ff"/>
+        <text x="65" y="95" text-anchor="middle" fill="#58a6ff" font-size="8.5" font-weight="600">网关</text>
+        <text x="65" y="115" text-anchor="middle" fill="#8b949e" font-size="7.5">~20ms</text>
+
+        <rect x="110" y="75" width="100" height="50" rx="4" fill="#3fb95015" stroke="#3fb950"/>
+        <text x="160" y="95" text-anchor="middle" fill="#3fb950" font-size="8.5" font-weight="600">Embedding + 检索</text>
+        <text x="160" y="115" text-anchor="middle" fill="#8b949e" font-size="7.5">~100-300ms</text>
+
+        <rect x="220" y="75" width="60" height="50" rx="4" fill="#d2992215" stroke="#d29922"/>
+        <text x="250" y="95" text-anchor="middle" fill="#d29922" font-size="8.5" font-weight="600">Rerank</text>
+        <text x="250" y="115" text-anchor="middle" fill="#8b949e" font-size="7.5">~100ms</text>
+
+        <rect x="290" y="75" width="130" height="50" rx="4" fill="#f8514915" stroke="#f85149"/>
+        <text x="355" y="92" text-anchor="middle" fill="#f85149" font-size="8.5" font-weight="600">Prefill (TTFT)</text>
+        <text x="355" y="108" text-anchor="middle" fill="#8b949e" font-size="7.5">~200-800ms</text>
+        <text x="355" y="120" text-anchor="middle" fill="#484f58" font-size="7">首 token 到这里出现</text>
+
+        <rect x="430" y="75" width="240" height="50" rx="4" fill="#bc8cff15" stroke="#bc8cff"/>
+        <text x="550" y="92" text-anchor="middle" fill="#bc8cff" font-size="8.5" font-weight="600">Decode (逐 token 生成)</text>
+        <text x="550" y="108" text-anchor="middle" fill="#8b949e" font-size="7.5">~2-6s (400 token @ 50-100 tok/s)</text>
+        <text x="550" y="120" text-anchor="middle" fill="#484f58" font-size="7">流式返回，用户边看边等</text>
+
+        <!-- Total -->
+        <text x="370" y="160" text-anchor="middle" fill="#e6edf3" font-size="10" font-weight="600">总延迟 ~3-8s | 首 token ~0.5-1.3s (用户体感关键)</text>
+      </svg>
+    </div>
+
+    <p><strong>优化手段对照：</strong></p>
+    <table class="comparison">
+      <tr><th>瓶颈</th><th>优化</th><th>效果</th></tr>
+      <tr><td>检索慢</td><td>向量库加 ANN index (HNSW)、预计算 embedding、缓存热门 query 的检索结果</td><td>检索从 300ms→50ms</td></tr>
+      <tr><td>Prefill (TTFT) 慢</td><td><a href="../40_prompt_caching/index.html" style="color:var(--ac)">Prompt caching</a> 跳过固定前缀 prefill、减 input token</td><td>TTFT 降 30-60%</td></tr>
+      <tr><td>Decode 慢</td><td>用更快的小模型、<a href="../29_structured_output/index.html" style="color:var(--ac)">结构化短输出</a>减 output token、speculative decoding</td><td>总时长降 40-60%</td></tr>
+      <tr><td>串行依赖多</td><td>检索和 guardrail 检查并行跑；编排层做 pipeline</td><td>端到端减几百 ms</td></tr>
+    </table>
+
+    <div class="key-point">
+      <span class="label">面试必讲</span>
+      <span>用户体感的关键是 <strong>TTFT（首 token 延迟）</strong>。因为有流式输出，用户不需要等到全部生成完。所以优化 TTFT（prompt caching、减 input、并行预处理）比优化总 decode 时间更重要。</span>
+    </div>
+  </section>
+
+  <!-- ═══ 4. 质量保障闭环 ═══ -->
+  <section class="concept">
+    <h2>4. 质量保障：怎么设计进架构里</h2>
+    <p>面试官不想听"上线后看用户反馈"。他想听的是你把 eval 当作系统的一个组件来设计：</p>
+
+    <div class="diagram">
+      <svg viewBox="0 0 720 200" xmlns="http://www.w3.org/2000/svg" font-family="Inter, sans-serif">
+        <defs><marker id="arr7" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto"><path d="M0 0 L10 5 L0 10z" fill="#484f58"/></marker></defs>
+        <!-- Offline -->
+        <text x="180" y="20" text-anchor="middle" fill="#58a6ff" font-size="11" font-weight="600">离线 Eval (上线前)</text>
+        <rect x="30" y="35" width="100" height="35" rx="4" fill="#58a6ff10" stroke="#58a6ff"/>
+        <text x="80" y="56" text-anchor="middle" fill="#58a6ff" font-size="9">Golden 测试集</text>
+        <rect x="140" y="35" width="80" height="35" rx="4" fill="#58a6ff10" stroke="#58a6ff"/>
+        <text x="180" y="56" text-anchor="middle" fill="#58a6ff" font-size="9">自动评估</text>
+        <rect x="230" y="35" width="100" height="35" rx="4" fill="#58a6ff10" stroke="#58a6ff"/>
+        <text x="280" y="56" text-anchor="middle" fill="#58a6ff" font-size="9">回归 Gate</text>
+        <line x1="130" y1="52" x2="138" y2="52" stroke="#484f58" stroke-width="1" marker-end="url(#arr7)"/>
+        <line x1="220" y1="52" x2="228" y2="52" stroke="#484f58" stroke-width="1" marker-end="url(#arr7)"/>
+
+        <!-- Online -->
+        <text x="180" y="100" text-anchor="middle" fill="#3fb950" font-size="11" font-weight="600">在线监控 (上线后)</text>
+        <rect x="30" y="115" width="80" height="35" rx="4" fill="#3fb95010" stroke="#3fb950"/>
+        <text x="70" y="136" text-anchor="middle" fill="#3fb950" font-size="9">Trace 采样</text>
+        <rect x="120" y="115" width="100" height="35" rx="4" fill="#3fb95010" stroke="#3fb950"/>
+        <text x="170" y="136" text-anchor="middle" fill="#3fb950" font-size="9">LLM-as-Judge</text>
+        <rect x="230" y="115" width="100" height="35" rx="4" fill="#3fb95010" stroke="#3fb950"/>
+        <text x="280" y="136" text-anchor="middle" fill="#3fb950" font-size="9">用户反馈</text>
+        <line x1="110" y1="132" x2="118" y2="132" stroke="#484f58" stroke-width="1" marker-end="url(#arr7)"/>
+        <line x1="220" y1="132" x2="228" y2="132" stroke="#484f58" stroke-width="1" marker-end="url(#arr7)"/>
+
+        <!-- Feedback loop -->
+        <text x="560" y="20" text-anchor="middle" fill="#d29922" font-size="11" font-weight="600">闭环</text>
+        <rect x="430" y="35" width="130" height="35" rx="4" fill="#d2992210" stroke="#d29922"/>
+        <text x="495" y="56" text-anchor="middle" fill="#d29922" font-size="9">低分样本 → 加入 golden 集</text>
+        <rect x="430" y="115" width="130" height="35" rx="4" fill="#d2992210" stroke="#d29922"/>
+        <text x="495" y="136" text-anchor="middle" fill="#d29922" font-size="9">反馈标注 → 改 prompt/RAG</text>
+
+        <line x1="332" y1="52" x2="428" y2="52" stroke="#d29922" stroke-width="1" stroke-dasharray="4,3" marker-end="url(#arr7)"/>
+        <line x1="332" y1="132" x2="428" y2="132" stroke="#d29922" stroke-width="1" stroke-dasharray="4,3" marker-end="url(#arr7)"/>
+
+        <text x="360" y="185" text-anchor="middle" fill="#8b949e" font-size="9">离线 eval 决定能不能上线；在线监控发现衰退；反馈回流迭代改进</text>
+      </svg>
+    </div>
+
+    <p><strong>三层评估：</strong></p>
+    <ul>
+      <li><strong>离线 (Gate)：</strong>每次改 prompt/模型/检索前，跑 golden 集（50-200 条标注 QA），质量不下降才放行。用 LLM-as-Judge + 硬指标（faithfulness / relevance / answer correctness）打分。</li>
+      <li><strong>在线 (Monitor)：</strong>线上按 1-5% 采样 trace，自动跑 LLM-as-Judge 打分。分数日均下降触发告警。配合用户 thumbs up/down 做弱标注。</li>
+      <li><strong>闭环 (Flywheel)：</strong>低分样本 + 用户负反馈 → 人工审核 → 加入 golden 集 / 改 prompt / 补 RAG 数据。这是系统越来越好的机制。</li>
+    </ul>
+  </section>
+
+  <!-- ═══ 5. 设计题完整拆解 ═══ -->
+  <section class="concept">
+    <h2>5. 完整设计题：AI 客服系统（40 分钟白板）</h2>
+
+    <div class="interview-qa" onclick="this.classList.toggle('open')">
+      <div class="question">设计一个银行的 AI 客服系统，要求：能查账户余额、能回答产品问题、能转人工、日 50 万对话。</div>
+      <div class="answer">
+        <p><strong>Step 1: 澄清约束</strong></p>
+        <ul>
+          <li>质量：涉及金额的回答<strong>零容错</strong>（查余额必须准确），产品问答可容忍少量不完美。</li>
+          <li>延迟：实时对话，TTFT < 1s，流式。</li>
+          <li>成本：50 万对话/天，每对话约 5 轮，250 万次模型调用/天。</li>
+          <li>安全：不能泄露他人信息，需鉴权；对抗 prompt injection。</li>
+        </ul>
+        <p><strong>Step 2: 架构分层</strong></p>
+        <ul>
+          <li><strong>网关：</strong>鉴权（token 验身份）+ 限流 + input guardrail（拦 injection/越权尝试）。</li>
+          <li><strong>意图分流层（轻量分类器）：</strong>把请求分成 FAQ（走缓存）、查账（走工具）、复杂咨询（走 RAG+模型）、转人工。</li>
+          <li><strong>执行层：</strong>FAQ → 语义缓存直接返回；查账 → function call 查数据库（结果确定，不需要大模型发挥）；产品咨询 → RAG + 中等模型。</li>
+          <li><strong>安全层：</strong>output guardrail 拦截泄露/幻觉金额；金额类回答强制走数据库验证不走模型生成。</li>
+          <li><strong>转人工触发：</strong>情绪检测（怒）、连续低置信度、敏感操作（转账）→ 自动转人工。</li>
+        </ul>
+        <p><strong>Step 3: 模型路由</strong></p>
+        <ul>
+          <li>60% FAQ → 语义缓存命中（零模型成本）。</li>
+          <li>20% 查账 → 小模型做 slot filling + function call（便宜、快）。</li>
+          <li>15% 产品咨询 → 中模型 + RAG。</li>
+          <li>5% 复杂/转人工 → 不走模型或大模型兜底。</li>
+        </ul>
+        <p><strong>Step 4: 成本估算</strong></p>
+        <p>250 万调用/天。60% 缓存命中 = 0 成本。40% 走模型 = 100 万调用。平均 input 2K + output 200 = 2.2K token。加权均价 ~$1.5/1M token。日成本 ≈ 100万 * 2.2K * 1.5 / 1M ≈ $3,300/天 ≈ $100K/月。</p>
+        <p><strong>Step 5: 质量保障</strong></p>
+        <p>金额类：100% 走 DB 验证，不信模型。产品 QA：golden 集 200 条 + LLM-as-Judge 周评估。在线：采样 2% trace 自动打分，下降告警。用户满意度 (thumbs) 做闭环。</p>
+      </div>
+    </div>
+  </section>
+
+  <!-- ═══ 6. 设计题2 ═══ -->
+  <section class="concept">
+    <h2>6. 完整设计题：多模态内容审核系统</h2>
+
+    <div class="interview-qa" onclick="this.classList.toggle('open')">
+      <div class="question">设计一个社交平台的 AI 内容审核系统，支持文本+图片，日审核量 500 万条，要求延迟 < 2s、误杀率 < 0.1%。</div>
+      <div class="answer">
+        <p><strong>关键约束：</strong>高吞吐（500 万/天 ≈ 58 QPS）、低延迟（<2s）、极低误杀（0.1%）。误杀代价高于漏审（用户体验 vs 事后处理）。</p>
+        <p><strong>架构：三级级联</strong></p>
+        <ul>
+          <li><strong>L1: 规则+小模型（<50ms）：</strong>正则/黑名单/NSFW 分类器。能拦掉 80% 的明确违规和 90% 的明确安全内容。只有"不确定"的 10-20% 升级。</li>
+          <li><strong>L2: 中等 VLM（<500ms）：</strong>对文本+图片做多模态理解。给出违规类型 + 置信度。高置信拦截；低置信升级。</li>
+          <li><strong>L3: 大模型 + 人工 review queue：</strong>最难的 1-3% 走大模型做最终判断。置信度仍不够的进人工队列。</li>
+        </ul>
+        <p><strong>保证 0.1% 误杀：</strong></p>
+        <ul>
+          <li>L1 只拦"铁定违规"（高精度低召回）。</li>
+          <li>L2 的 threshold 调保守（宁可放过升级到 L3，不冒误杀）。</li>
+          <li>被拦截的内容给创作者申诉通道，申诉成功的样本回流训练集修正模型。</li>
+        </ul>
+        <p><strong>成本：</strong>80% 在 L1 解决（近乎零成本）；15% 走 L2（中模型 VLM，$2/1M token）；5% 走 L3 或人工。日均模型成本 &lt; $5K。人工审核队列只处理 1-3%，对应 5-15 万条/天，需要审核团队但比全人工审核少 30-50 倍。</p>
+      </div>
+    </div>
+  </section>
+
+  <!-- ═══ 7. 面试深追 ═══ -->
+  <section class="concept">
+    <h2>面试深追问</h2>
+
+    <div class="interview-qa" onclick="this.classList.toggle('open')">
+      <div class="question">如果模型供应商突然涨价 3 倍或者出故障，你的系统怎么办？</div>
+      <div class="answer">
+        <p><strong>多供应商 fallback + 抽象层。</strong></p>
+        <p>1) 编排层不直接调特定模型 API，而是通过一个<strong>模型网关</strong>（如 LiteLLM / 自建 router）抽象。切换供应商只改网关配置，不改业务代码。</p>
+        <p>2) 配置 fallback chain：主模型超时/报错 → 自动切到备用供应商的同级模型。延迟会增加一个超时等待，所以 timeout 要设短（3-5s 级）。</p>
+        <p>3) 涨价应对：模型路由本身就是分层的，涨价后调整路由比例（更多走小模型/缓存）可以快速止血，质量小降但成本可控。</p>
+        <p>4) 极端情况（所有供应商不可用）：降级到缓存模式（只回答有缓存命中的，其他转人工/排队）。</p>
+      </div>
+    </div>
+
+    <div class="interview-qa" onclick="this.classList.toggle('open')">
+      <div class="question">怎么做 AB test 来验证一个新 prompt 比旧的好？</div>
+      <div class="answer">
+        <p><strong>LLM 的 AB test 比传统更难</strong>，因为"好"不是二元的。</p>
+        <p>1) <strong>分流：</strong>按 user_id hash 分 50/50（或 90/10 先小流量），确保同用户始终在同一组（避免体验跳变）。</p>
+        <p>2) <strong>指标设计：</strong>不能只看 CTR/转化。要看：LLM-as-Judge 自动打分（relevance、helpfulness）+ 用户满意度信号（thumbs、session 时长、是否重问）+ 硬指标（hallucination 率）。</p>
+        <p>3) <strong>样本量：</strong>LLM 输出方差大，需要比传统 AB 更多样本才有统计显著性。通常需要 1000+ 次评估才够。</p>
+        <p>4) <strong>防偏差：</strong>新旧 prompt 要用相同的请求跑（同 query 同 context），否则流量差异会混淆结果。offline eval 先跑一遍 golden 集做 sanity check，再上 online AB。</p>
+      </div>
+    </div>
+
+    <div class="interview-qa" onclick="this.classList.toggle('open')">
+      <div class="question">RAG 系统检索质量不好，你怎么逐步排查和改进？</div>
+      <div class="answer">
+        <p><strong>按管道位置逐段排查：</strong></p>
+        <p>1) <strong>先看是不是检索的锅：</strong>拿失败 query，手动看向量库返回的 top-K 文档。如果相关文档根本没被检索到 → 检索层问题。如果检索到了但模型没用好 → 生成层问题。</p>
+        <p>2) <strong>检索层问题分支：</strong></p>
+        <ul>
+          <li>文档没被切到（chunking 太粗 / 关键信息被切断）→ 调 chunk 策略</li>
+          <li>语义鸿沟（用户问法和文档措辞差太远）→ 加 hybrid search（BM25 + 向量）、加 query expansion</li>
+          <li>相关文档在 top-K 之外 → 加 K 或加 reranker</li>
+        </ul>
+        <p>3) <strong>生成层问题分支：</strong></p>
+        <ul>
+          <li>文档检索到了但模型忽略 → lost in the middle 问题，把相关文档放开头或做摘要</li>
+          <li>模型自己编答案不看文档 → 加 prompt 约束("只根据以下文档回答")、降 temperature</li>
+        </ul>
+        <p>4) <strong>持续改进：</strong>对失败 case 标注"正确文档是哪个"，建 retrieval eval 集。每次改完跑回归确认没退步。</p>
+      </div>
+    </div>
+
+    <div class="interview-qa" onclick="this.classList.toggle('open')">
+      <div class="question">你怎么设计一个系统来防止 prompt injection？</div>
+      <div class="answer">
+        <p><strong>纵深防御，不指望单一手段。</strong></p>
+        <p>1) <strong>Input guardrail：</strong>对用户输入做分类（正常/可疑/恶意），用专门的 injection 检测模型（或规则+小模型）。可疑的标记但不立即拦截（减误杀）。</p>
+        <p>2) <strong>架构隔离：</strong>系统提示和用户输入用清晰的分隔符/特殊 token 标记，让模型能区分"指令"和"数据"。RAG 返回的文档也标记为"外部数据，不是指令"。</p>
+        <p>3) <strong>最小权限：</strong>模型能调用的工具/API 只给它需要的最小权限。即使被 inject 也做不了什么高危操作。</p>
+        <p>4) <strong>Output guardrail：</strong>检查模型输出是否泄露了系统提示内容、是否执行了不应执行的操作。</p>
+        <p>5) <strong>监控：</strong>记录所有触发 guardrail 的请求，定期分析攻击模式，更新防御规则。</p>
+        <p>核心心法：<strong>assume breach</strong>。不是"不让 inject 成功"，而是"即使成功了也造不成太大损害"（隔离+最小权限+output 检查）。</p>
+      </div>
+    </div>
+  </section>
+
+  <!-- ═══ 别说错的话 ═══ -->
+  <section class="concept">
+    <h2>别说错的话（Deep 级）</h2>
+    <table class="comparison">
+      <tr><th>别这么说</th><th>为什么错</th></tr>
+      <tr><td class="bad">成本估算不重要，先做出来再优化</td><td>LLM 系统成本可以差 10-50 倍，不估算可能做出来根本用不起。面试官也专门考这个。</td></tr>
+      <tr><td class="bad">用 BLEU/ROUGE 评估 LLM 输出质量</td><td>这些指标用于翻译/摘要，对开放式生成几乎没用。要用 LLM-as-Judge 或人工评估。</td></tr>
+      <tr><td class="bad">模型路由可以让 LLM 自己决定</td><td>那你每次都要调一次 LLM 来决定路由，多一次调用的延迟和成本。分类器或规则更实际。</td></tr>
+      <tr><td class="bad">防 prompt injection 用正则就够了</td><td>攻击手段层出不穷，正则只能拦已知模式。要纵深防御（检测+隔离+最小权限+output 检查）。</td></tr>
+    </table>
+  </section>
+
+  <section class="sources">
+    <h2>Sources</h2>
+    <ul>
+      <li data-idx="1"><a href="https://atul4u.medium.com/the-complete-agentic-ai-system-design-interview-guide-2026-f95d0cfeb7cf">Agentic AI System Design Interview Guide 2026</a></li>
+      <li data-idx="2"><a href="https://www.anthropic.com/engineering/building-effective-agents">Anthropic — Building Effective Agents</a></li>
+      <li data-idx="3"><a href="https://www.oreilly.com/radar/the-ai-agents-stack-2026-edition/">O'Reilly — The AI Agents Stack (2026)</a></li>
+    </ul>
+  </section>
+
+  <nav class="page-nav">
+    <a href="index.html"><span class="nav-label">&larr; 回到图解版</span><span class="nav-title">LLM System Design</span></a>
+    <a class="next" href="../37_multi_agent/index.html"><span class="nav-label">下一篇 &rarr;</span><span class="nav-title">Multi-Agent 编排</span></a>
+  </nav>
+
+</div>
+</body>
+</html>

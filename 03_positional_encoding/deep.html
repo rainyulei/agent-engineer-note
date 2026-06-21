@@ -1,0 +1,242 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>位置编码 Deep</title>
+  <link rel="stylesheet" href="../assets/style.css">
+</head>
+<body>
+<div class="container">
+
+  <nav class="breadcrumb">
+    <a href="../index.html">Index</a>
+    <span class="sep">/</span>
+    <a href="index.html">03 位置编码</a>
+    <span class="sep">/</span>
+    <span>更深一层</span>
+  </nav>
+
+  <header class="page-header">
+    <span class="tag tag-deep">Deep</span>
+    <h1>位置编码：RoPE 推导 / 长度外推数学 / Attention Sink</h1>
+    <a class="depth-toggle" href="index.html">&larr; 返回 Surface</a>
+  </header>
+
+  <!-- §1 RoPE 完整数学推导 -->
+  <section class="step">
+    <span class="step-label">§1</span>
+    <h2>RoPE 完整数学推导</h2>
+
+    <h3>2D 情形</h3>
+    <p>对向量的前两个维度 (x₀, x₁)，位置 m 的旋转矩阵：</p>
+    <div class="math">
+R(mθ) = [ cos(mθ)  -sin(mθ) ]
+         [ sin(mθ)   cos(mθ) ]
+    </div>
+    <p>对 query 和 key 分别施加旋转：</p>
+    <div class="math">
+q_m = R(mθ) · W_q · x_m
+k_n = R(nθ) · W_k · x_n
+    </div>
+    <p>点积展开（利用旋转矩阵正交性 R(a)ᵀ = R(-a)）：</p>
+    <div class="math">
+q_m · k_n = (W_q x_m)ᵀ · R(mθ)ᵀ · R(nθ) · (W_k x_n)
+           = (W_q x_m)ᵀ · R((n-m)θ) · (W_k x_n)
+    </div>
+    <p>结果只依赖 <strong>(n-m)</strong>——相对位置。绝对位置整体平移不影响注意力分数。</p>
+
+    <h3>扩展到 d 维</h3>
+    <p>将 d 维向量拆成 d/2 个二维对，每对用不同频率的旋转：</p>
+    <div class="math">
+R_d(m) = diag(R(mθ₁), R(mθ₂), ..., R(mθ_{d/2}))
+
+θᵢ = base^{-2i/d},  i = 0, 1, ..., d/2 - 1
+    </div>
+    <p>默认 base=10000。低频对（大 i）旋转慢→编码远距离；高频对（小 i）旋转快→编码近距离精细位置。</p>
+
+    <h3>为什么注意力随距离衰减</h3>
+    <div class="math">
+q_m · k_n = Σᵢ (W_q x_m)_{2i:2i+1}ᵀ · R((n-m)θᵢ) · (W_k x_n)_{2i:2i+1}
+    </div>
+    <p>当 |n-m| 很大时，不同频率的 cos((n-m)θᵢ) 相位不一致，求和后相互抵消→分数自然衰减。这不是人为加的 bias，是旋转的数学性质。</p>
+  </section>
+
+  <!-- §2 长度外推的数学 -->
+  <section class="step">
+    <span class="step-label">§2</span>
+    <h2>长度外推的数学</h2>
+
+    <h3>Position Interpolation (PI)</h3>
+    <div class="math">
+原始: θᵢ(m) = m · base^{-2i/d}
+PI:   θᵢ(m) = (m · L/L') · base^{-2i/d}
+
+L = 训练长度, L' = 目标长度 (L' > L)
+    </div>
+    <p>把 [0, L'] 均匀压缩到 [0, L]，保证所有位置的角度落在训练分布内。代价：近距离分辨率降低（原本间隔 1 的位置现在角度差只有 L/L'），需要少量微调恢复。</p>
+
+    <h3>NTK-aware 缩放</h3>
+    <p>核心洞察：不均匀缩放。修改 base frequency：</p>
+    <div class="math">
+base' = base · α^{d/(d-2)}
+α = L'/L (扩展倍数)
+    </div>
+    <p>效果：高频维度（小 i，θᵢ 大）几乎不变→近距离分辨率保住；低频维度（大 i，θᵢ 小）被大幅拉伸→远距离覆盖扩展。这就是为什么 NTK 常能<strong>免训练</strong>外推一截——近处的 attention pattern 没被破坏。</p>
+
+    <h3>YaRN</h3>
+    <p>将 d/2 个维度按波长 λᵢ = 2π/θᵢ 分成三个区域：</p>
+    <table class="comparison">
+      <tr><th>区域</th><th>波长特征</th><th>策略</th></tr>
+      <tr><td>高频区（λ < L）</td><td>一个周期内全在训练范围</td><td>不动（已见过完整周期）</td></tr>
+      <tr><td>中频区（L ≤ λ ≤ L'）</td><td>部分外推</td><td>线性插值（PI 和不动之间过渡）</td></tr>
+      <tr><td>低频区（λ > L'）</td><td>严重外推</td><td>按 NTK 拉伸</td></tr>
+    </table>
+    <p>加上一个 attention scaling factor <code>s = 0.1·ln(α) + 1</code> 补偿长序列 entropy 增长。少量微调后效果最好。</p>
+  </section>
+
+  <!-- §3 Base Frequency 工程 -->
+  <section class="step">
+    <span class="step-label">§3</span>
+    <h2>RoPE Base Frequency 工程</h2>
+
+    <h3>直觉</h3>
+    <p>最低频维度的波长 = 2π · base。base=10000 → 最大波长 ~62831 个位置。如果上下文超过这个长度，最低频维度就开始"绕圈重复"，模型无法区分位置 m 和 m+62831。</p>
+    <p>Llama 3 把 base 从 10000 调到 <strong>500000</strong> → 最大波长 ~314 万 → 128K 远不到一圈，不会绕回。</p>
+
+    <h3>Dynamic NTK</h3>
+    <p>推理时根据实际序列长度动态调整 base：</p>
+    <div class="code-block">
+def get_rope_base(seq_len, base=10000, train_len=4096):
+    if seq_len <= train_len:
+        return base
+    alpha = seq_len / train_len
+    return base * alpha ** (dim / (dim - 2))
+    </div>
+    <p>短序列用原始 base 保持最优；长序列自动拉伸。无需训练，即插即用。</p>
+
+    <h3>工程选择谱</h3>
+    <table class="comparison">
+      <tr><th>方法</th><th>需要训练</th><th>适用倍数</th><th>代表</th></tr>
+      <tr><td>调大 base</td><td>预训练时确定</td><td>任意（设计时决定）</td><td>Llama 3 (500K)</td></tr>
+      <tr><td>Dynamic NTK</td><td>否</td><td>2-4x</td><td>CodeLlama 推理</td></tr>
+      <tr><td>PI + 微调</td><td>少量（~1000 steps）</td><td>4-8x</td><td>Meta 内部</td></tr>
+      <tr><td>YaRN + 微调</td><td>少量</td><td>8-64x</td><td>Mistral/Yi</td></tr>
+    </table>
+  </section>
+
+  <!-- §4 ALiBi vs RoPE -->
+  <section class="step">
+    <span class="step-label">§4</span>
+    <h2>ALiBi vs RoPE 实证对比</h2>
+
+    <h3>外推性能</h3>
+    <table class="comparison">
+      <tr><th>训练长度</th><th>测试长度</th><th>ALiBi (PPL)</th><th>RoPE+YaRN (PPL)</th></tr>
+      <tr><td>4K</td><td>4K (1x)</td><td>基准相当</td><td>基准相当</td></tr>
+      <tr><td>4K</td><td>8K (2x)</td><td>轻微上升</td><td class="highlight">几乎不变</td></tr>
+      <tr><td>4K</td><td>16K (4x)</td><td>明显上升</td><td class="highlight">可控上升</td></tr>
+      <tr><td>4K</td><td>32K (8x)</td><td class="bad">崩溃</td><td>轻微劣化</td></tr>
+    </table>
+
+    <h3>为什么 ALiBi 落后了</h3>
+    <ul>
+      <li><strong>表达力有限</strong>：线性衰减是固定的单调函数，无法表达"远处某个位置特别重要"的 pattern（如 retrieval-augmented 场景里早期 context 仍需高注意力）</li>
+      <li><strong>每层同一 slope</strong>：虽然不同 head 有不同 slope，但都是线性衰减，没有 RoPE 那种多频率叠加的丰富表达</li>
+      <li><strong>长上下文任务</strong>：BLOOM (ALiBi) 在 needle-in-a-haystack 等长距离检索任务上明显弱于同规模 RoPE 模型</li>
+    </ul>
+
+    <h3>混合方案</h3>
+    <p>部分研究尝试：底层 (接近 embedding) 用 ALiBi 提供稳定的位置衰减基线，顶层用 RoPE 做精细的相对位置编码。目前无主流模型采用，RoPE 一统天下。</p>
+  </section>
+
+  <!-- §5 Attention Sink & Streaming -->
+  <section class="step">
+    <span class="step-label">§5</span>
+    <h2>Attention Sink 与 Streaming 推理</h2>
+
+    <h3>现象</h3>
+    <p>实测发现：几乎所有 decoder-only 模型中，<strong>前 1-4 个 token</strong> 获得的 attention weight 异常高（可达 10-30%），即使它们语义上无关紧要（如 BOS token）。</p>
+
+    <h3>原因</h3>
+    <div class="math">
+softmax 要求 Σ aᵢ = 1
+
+当模型对某些位置"无话可说"时，注意力权重
+必须分配给某个位置（不能全为 0）。
+第一个 token 总是可见的（因果掩码保证），
+成为注意力的"垃圾桶"（dump position）。
+    </div>
+
+    <h3>对 Streaming 推理的影响</h3>
+    <p>朴素滑动窗口（只保留最近 W 个 token 的 KV）会在窗口滑过初始 token 后 PPL 暴涨——因为模型失去了 attention sink。</p>
+
+    <p><strong>StreamingLLM 方案</strong>：保留前 k 个 sink token 的 KV（通常 k=4）+ 滑动窗口最近 W 个。总 KV 大小固定为 k+W，理论上支持无限长度生成。</p>
+
+    <table class="comparison">
+      <tr><th>方案</th><th>KV 大小</th><th>长序列 PPL</th></tr>
+      <tr><td>完整 KV</td><td>O(n)，增长</td><td>最优</td></tr>
+      <tr><td>朴素滑动窗口 W</td><td>固定 W</td><td class="bad">窗口滑过后暴涨</td></tr>
+      <tr><td class="highlight">Sink(4) + 窗口 W</td><td>固定 4+W</td><td class="highlight">稳定，接近完整</td></tr>
+    </table>
+
+    <h3>与位置编码的交互</h3>
+    <p>StreamingLLM 要求对滑动窗口内的 token 重新分配<strong>连续位置 ID</strong>（不是用原始绝对位置），否则 RoPE 会出现巨大的位置跳跃。Sink token 保持位置 0-3，窗口 token 从位置 4 开始连续编号。这对 RoPE 和 ALiBi 都适用。</p>
+  </section>
+
+  <!-- §6 面试深追问 -->
+  <section class="concept">
+    <h2>面试深追问</h2>
+    <div class="interview-qa" onclick="this.classList.toggle('open')">
+      <div class="question">推导 RoPE 为什么点积只依赖相对位置 (m-n)</div>
+      <div class="answer"><p>位置 m 的 query 乘旋转矩阵 R(mθ)，位置 n 的 key 乘 R(nθ)。点积时 q_m·k_n = xᵀW_qᵀ·<strong>R(mθ)ᵀR(nθ)</strong>·W_k·x_n。旋转矩阵正交→R(mθ)ᵀ = R(-mθ)，所以乘积 = R((n-m)θ)。结果只含 (n-m)，和绝对位置无关。d 维时分成 d/2 个 2D 对各自独立旋转，每对结论一样，求和后整体只依赖相对距离。</p></div>
+    </div>
+    <div class="interview-qa" onclick="this.classList.toggle('open')">
+      <div class="question">NTK-aware 缩放为什么能免训练外推？和 PI 的区别是什么？</div>
+      <div class="answer"><p><strong>PI</strong> 均匀压缩所有维度→近距离分辨率被压缩（原本差 1 的位置角度差变成 L/L'），模型的近距离 attention pattern 被破坏，需要微调恢复。<strong>NTK-aware</strong> 修改 base frequency，效果是高频维度（管近距离）几乎不动、低频维度（管远距离）被拉伸。近距离 pattern 保持不变→免训练就能工作。本质区别：PI 是"所有频率统一缩放"，NTK 是"按频率分频缩放、保护高频"。</p></div>
+    </div>
+    <div class="interview-qa" onclick="this.classList.toggle('open')">
+      <div class="question">RoPE base=10000 和 base=500000 有什么具体区别？对模型行为有什么影响？</div>
+      <div class="answer"><p>base 决定最低频维度的波长（2π·base）。base=10000→波长~6.3 万位置，超过就"绕圈"位置编码重复。base=500000→波长~314 万，128K 远不到一圈。<strong>具体影响</strong>：① 所有维度的旋转角变小→相邻 token 的角度差更小→模型需要更精细的权重来区分近距离位置；② 远距离衰减变慢→适合长上下文但可能让无关远距离 token 获得过多注意力；③ 必须在预训练时确定（不能推理时随意换，已训练的权重适应了特定 base 的角度分布）。</p></div>
+    </div>
+    <div class="interview-qa" onclick="this.classList.toggle('open')">
+      <div class="question">什么是 attention sink？为什么 streaming inference 需要保留第一个 token？</div>
+      <div class="answer"><p>Attention sink：前几个 token（尤其 BOS）获得异常高的注意力权重（10-30%），即使语义无关。原因：softmax 要求权重和为 1，模型对某些位置"无话可说"时需要一个可靠的"垃圾桶"来 dump 多余权重，因果掩码保证第一个 token 永远可见所以承担此角色。Streaming 时如果滑动窗口滑过了这些 sink token，模型失去 dump 位置→softmax 分布崩塌→PPL 暴涨。保留前 4 个 sink token KV 即可解决，成本极低。</p></div>
+    </div>
+    <div class="interview-qa" onclick="this.classList.toggle('open')">
+      <div class="question">如果让你设计一个支持 1M 上下文的模型，位置编码怎么选？</div>
+      <div class="answer"><p>选 <strong>RoPE + 大 base（~10M）+ YaRN 微调</strong>作为基线方案：RoPE 相对位置性质好、生态成熟；大 base 保证波长远超 1M 不绕回；YaRN 分频处理 + attention scaling 兼顾各距离。工程上还需：① <a href="../05_flash_attention/index.html" style="color:var(--ac)">FlashAttention</a> / Ring Attention 解决计算问题；② 稀疏注意力（如 local + global sink）减少 O(n²) 实际计算量；③ StreamingLLM 策略做长度渐进训练。纯位置编码是必要不充分条件——还需内存、计算、训练策略三方配合。</p></div>
+    </div>
+  </section>
+
+  <!-- §7 别说错的话 -->
+  <section class="concept">
+    <h2>别说错的话（Deep 级）</h2>
+    <table class="comparison">
+      <tr><th>别这么说</th><th>为什么错</th></tr>
+      <tr><td class="bad">PI 和 NTK 效果一样都是压缩位置</td><td>PI 均匀压缩所有频率（近距离分辨率受损），NTK 分频缩放（保护高频/近距离），后者免训练的原因正是这个差异。</td></tr>
+      <tr><td class="bad">RoPE base 越大越好</td><td>大 base 让相邻位置角度差更小→模型需更大权重区分近距离；且必须在预训练时确定，不能推理时随意改。存在最优值。</td></tr>
+      <tr><td class="bad">Attention sink 是模型的 bug</td><td>是 softmax 归一化的数学必然：权重和必须为 1，某些位置需要承担"垃圾桶"角色。所有 autoregressive 模型都有。</td></tr>
+      <tr><td class="bad">StreamingLLM 只要滑动窗口就行</td><td>朴素滑动窗口滑过 sink token 后 PPL 暴涨，必须保留前几个 token 的 KV 且重新编排位置 ID。</td></tr>
+    </table>
+  </section>
+
+  <!-- Sources -->
+  <section class="sources">
+    <h2>Sources</h2>
+    <ul>
+      <li data-idx="1"><a href="https://arxiv.org/abs/2104.09864">Su et al., "RoFormer: Enhanced Transformer with Rotary Position Embedding", 2021</a></li>
+      <li data-idx="2"><a href="https://arxiv.org/abs/2309.00071">Peng et al., "YaRN: Efficient Context Window Extension of Large Language Models", 2023</a></li>
+      <li data-idx="3"><a href="https://arxiv.org/abs/2309.17453">Xiao et al., "Efficient Streaming Language Models with Attention Sinks", 2023</a></li>
+      <li data-idx="4"><a href="https://arxiv.org/abs/2407.21783">Meta, "Llama 3 Technical Report", 2024</a></li>
+    </ul>
+  </section>
+
+  <nav class="page-nav">
+    <a href="index.html"><span class="nav-label">&larr; Surface</span><span class="nav-title">位置编码演进</span></a>
+    <a class="next" href="../04_attention_variants/index.html"><span class="nav-label">下一章 &rarr;</span><span class="nav-title">Attention 变体</span></a>
+  </nav>
+
+</div>
+</body>
+</html>

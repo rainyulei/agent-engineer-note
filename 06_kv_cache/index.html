@@ -1,0 +1,140 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>KV Cache</title>
+  <link rel="stylesheet" href="../assets/style.css">
+  <style>
+    .worked{background:#161b22;border-left:3px solid var(--ac,#58a6ff);border-radius:0 8px 8px 0;padding:0.9rem 1.1rem;margin:1rem 0;font-size:0.92rem;}
+    .worked h4{margin:0 0 0.5rem;font-size:0.95rem;color:var(--ac,#58a6ff);}
+  </style>
+</head>
+<body>
+<div class="container">
+
+  <nav class="breadcrumb">
+    <a href="../index.html">Index</a>
+    <span class="sep">/</span>
+    <span>06 KV Cache</span>
+  </nav>
+
+  <header class="page-header">
+    <span class="tag tag-surface">LLM 基础</span>
+    <h1>KV Cache：推理为什么贵、上下文为什么有上限</h1>
+    <p class="subtitle">生成是逐词进行的（<a href="../01_transformer_overview/index.html" style="color:var(--ac)">自回归</a>），每个新词都要回顾前面所有词。KV Cache 就是"把前面算过的存起来重复用"。这一章讲清 prefill/decode 两阶段为什么性质完全不同、KV 为什么是显存和带宽黑洞、以及生产里怎么省（PagedAttention/量化/淘汰）。零公式、关键词锚定。</p>
+    <a class="depth-toggle" href="deep.html">更深一层：KV Cache 工程细节(公式/量化/淘汰/分离) &rarr;</a>
+  </header>
+
+  <section class="step">
+    <span class="step-label">是什么</span>
+    <h2>把前面每个词的 K/V 存起来重复用</h2>
+    <p class="lead">decode 时每生成一个新词都要"看"前面所有词。如果每次都把前面重算一遍，第 1000 个词要重算前 999 个，太亏。KV Cache 把前面每个词算出的 <strong>Key 和 Value 存起来</strong>，生成下一个词时直接取用，<strong>只算新词自己那部分</strong>。注意：只缓存 K 和 V，<strong>不缓存 Q</strong>——因为每个新词只用它自己的 Query 去查前面所有的 Key，旧的 Query 用不上了。</p>
+    <div class="fig fig-wide">
+      <svg viewBox="0 0 700 120" xmlns="http://www.w3.org/2000/svg" font-family="Inter, sans-serif">
+        <text x="120" y="30" text-anchor="middle" fill="#58a6ff" font-size="12" font-weight="700">Prefill（读 prompt）</text>
+        <rect x="30" y="44" width="180" height="44" rx="6" fill="#58a6ff15" stroke="#58a6ff"/><text x="120" y="64" text-anchor="middle" fill="#58a6ff" font-size="10">所有输入并行算</text><text x="120" y="80" text-anchor="middle" fill="#8b949e" font-size="9">建好 KV Cache（算力密集）</text>
+        <text x="350" y="70" text-anchor="middle" fill="#484f58" font-size="18">&rarr;</text>
+        <text x="540" y="30" text-anchor="middle" fill="#bc8cff" font-size="12" font-weight="700">Decode（逐词生成）</text>
+        <rect x="430" y="44" width="55" height="44" rx="5" fill="#bc8cff15" stroke="#bc8cff"/><text x="457" y="70" text-anchor="middle" fill="#bc8cff" font-size="10">词</text>
+        <rect x="492" y="44" width="55" height="44" rx="5" fill="#bc8cff15" stroke="#bc8cff"/><text x="519" y="70" text-anchor="middle" fill="#bc8cff" font-size="10">词</text>
+        <rect x="554" y="44" width="55" height="44" rx="5" fill="#bc8cff15" stroke="#bc8cff"/><text x="581" y="70" text-anchor="middle" fill="#bc8cff" font-size="10">词</text>
+        <text x="540" y="105" text-anchor="middle" fill="#8b949e" font-size="9">每个新词只算自己 + 读缓存（访存密集）</text>
+      </svg>
+      <div class="fig-caption">Prefill 一次性并行算完所有输入、建好缓存；decode 时每个新词只算自己、读已有 KV。两阶段性质完全不同（见下）。</div>
+    </div>
+  </section>
+
+  <section class="step">
+    <span class="step-label">两阶段</span>
+    <h2>Prefill vs Decode：一个卡算力，一个卡带宽</h2>
+    <p class="lead">这是理解推理性能的核心区分，面试高频：</p>
+    <table class="comparison">
+      <tr><th></th><th>Prefill（预填充）</th><th>Decode（解码）</th></tr>
+      <tr><td>干什么</td><td>把整个 prompt 一次性读进去、建好 KV Cache</td><td>逐个生成新词</td></tr>
+      <tr><td>并行度</td><td><strong>所有输入词并行算</strong>（一把抓）</td><td><strong>必须一个一个来</strong>（每个词依赖上一个）</td></tr>
+      <tr><td>瓶颈</td><td class="warn">算力密集（compute-bound）——大量矩阵乘</td><td class="bad">访存密集（memory-bound）——每步读整份 KV</td></tr>
+      <tr><td>对应指标</td><td><strong>TTFT</strong>（首 token 延迟）</td><td><strong>TPOT / ITL</strong>（每个后续 token 的间隔）</td></tr>
+    </table>
+    <div class="callout"><strong>为什么 decode 卡带宽不卡算力：</strong>生成一个词，真正的计算量很小（就这一个词的 attention 和 FFN），但要把<strong>整份 KV Cache 从显存搬一遍</strong>。数据搬运远多于计算 → 瓶颈在内存带宽。这就解释了两件事：① 为什么"首 token 慢、后续吐字相对均匀"；② 为什么省 KV（<a href="../04_attention_variants/index.html" style="color:var(--ac)">GQA/MLA</a>、量化）能直接提速——要搬的数据少了。也是 <a href="../05_flash_attention/index.html" style="color:var(--ac)">FlashAttention</a> 优化 IO 的同一逻辑。</div>
+  </section>
+
+  <section class="step">
+    <span class="step-label">代价</span>
+    <h2>它为什么是瓶颈和上下文上限</h2>
+    <div class="worked">
+      <h4>KV Cache 能有多大（手算）</h4>
+      大小 ≈ 层数 × KV头数 × 每头维度 × 2(K和V) × 序列长度 × batch × 字节数。<br>
+      一个 70B 级模型（80层、8个KV头(GQA)、128维、FP16）在 32K 上下文、单请求：<br>
+      80 × 8 × 128 × 2 × 32768 × 2 ≈ <strong>~10.7 GB</strong>（若用 MHA 不省、64 个头，则 ~86GB）。<br>
+      → batch 一上去就线性翻倍。这常常<strong>比同请求占的模型权重还多</strong>，且必须一直占着显存直到生成结束。
+    </div>
+    <ul>
+      <li><strong>是上下文上限的真正原因之一：</strong>不是模型"算不了"那么长，而是<strong>显存放不下那么大的 KV Cache</strong>。也是长上下文请求贵的原因——你在长时间占用大量显存。</li>
+      <li><strong>限制并发：</strong>显存要在多个请求间分。KV 越大，能同时服务的请求越少（吞吐越低）。</li>
+    </ul>
+  </section>
+
+  <section class="step">
+    <span class="step-label">怎么省</span>
+    <h2>生产里的省 KV 手段</h2>
+    <table class="comparison">
+      <tr><th>方向</th><th>做法 / 细节</th></tr>
+      <tr><td>少存（架构）</td><td><a href="../04_attention_variants/index.html" style="color:var(--ac)">GQA / MQA / MLA</a>：共享或低秩压缩 K/V，缩 4~15 倍。这是从源头减小</td></tr>
+      <tr><td>量化</td><td>把 KV 用更低精度（INT8/INT4）存，省一半甚至更多显存，质量损失通常很小</td></tr>
+      <tr><td class="highlight">分页管理（PagedAttention/vLLM）</td><td>见下——解决显存碎片，是吞吐的关键</td></tr>
+      <tr><td>淘汰 / 稀疏</td><td>丢弃不重要的历史 token 的 KV：如 <strong>StreamingLLM（保留开头的"attention sink"+最近窗口）</strong>、H2O（按注意力分保留重要 token），让有限 KV 撑超长流</td></tr>
+      <tr><td>前缀复用</td><td>多请求共享相同前缀（系统提示）的 KV——即 <a href="../40_prompt_caching/index.html" style="color:var(--ac)">prompt caching</a> 的底层</td></tr>
+    </table>
+    <div class="callout"><strong>PagedAttention 为什么重要：</strong>传统做法给每个请求<strong>预留一整块连续显存</strong>（按最大可能长度），但实际生成长度不定 → 大量预留空间用不上，<strong>显存碎片化</strong>、利用率低、并发上不去。PagedAttention 借用操作系统<strong>虚拟内存分页</strong>的思路：把 KV 切成固定大小的<strong>块（page）</strong>，按需分配、不要求连续、用完即回收，还能让不同请求<strong>共享</strong>相同前缀的块。结果是显存利用率大增、吞吐提升数倍——vLLM 的核心卖点。再配合 <strong>continuous batching（连续批处理）</strong>（一个请求结束就立刻把空位让给排队的新请求，而不是等整批结束），把 GPU 喂满。</div>
+  </section>
+
+  <section class="concept">
+    <h2>面试会这么问</h2>
+    <div class="interview-qa" onclick="this.classList.toggle('open')">
+      <div class="question">KV Cache 是什么？为什么只缓存 K 和 V、不缓存 Q？</div>
+      <div class="answer"><p>自回归生成时每个新词都要回顾前面所有词，KV Cache 把前面每个词的 <strong>Key/Value 存起来</strong>，新词直接取用、只算自己那部分，避免每步重算整段历史。<strong>不缓存 Q</strong> 是因为：每个新词只用<strong>它自己的 Query</strong>去查前面所有 Key，前面那些旧词的 Query 之后再也用不到了，存了没用。</p></div>
+    </div>
+    <div class="interview-qa" onclick="this.classList.toggle('open')">
+      <div class="question">Prefill 和 Decode 有什么本质区别？为什么 decode 卡带宽？</div>
+      <div class="answer"><p><strong>Prefill</strong> 把整个 prompt 并行算完建 KV，是<strong>算力密集</strong>（大量矩阵乘），对应首 token 延迟 TTFT。<strong>Decode</strong> 逐词生成、每个词依赖上一个，没法并行，每步都要<strong>把整份 KV Cache 从显存读一遍</strong>而真正计算量很小——所以是<strong>访存密集（memory-bound）</strong>，瓶颈在带宽不在算力，对应每 token 间隔 TPOT。所以省 KV 能直接提速。</p></div>
+    </div>
+    <div class="interview-qa" onclick="this.classList.toggle('open')">
+      <div class="question">为什么说 KV Cache 是上下文上限和成本的根源？怎么省？</div>
+      <div class="answer"><p>它随上下文线性增大、要一直占显存，长上下文时常比模型权重还大——<strong>显存放不下</strong>才是上下文有上限的主因之一，也让你长时间占显存、限制并发、推高成本。省法：架构上 <strong>GQA/MQA/MLA</strong> 少存、<strong>量化</strong>降精度、<strong>PagedAttention</strong> 分页消碎片提利用率、<strong>StreamingLLM/H2O</strong> 淘汰不重要 token、<strong>前缀复用</strong>共享系统提示。</p></div>
+    </div>
+    <div class="interview-qa" onclick="this.classList.toggle('open')">
+      <div class="question">PagedAttention 解决了什么问题？</div>
+      <div class="answer"><p>解决<strong>显存碎片</strong>。传统给每个请求按最大长度预留一整块连续显存，实际生成长度不定，预留的大量空间浪费、并发上不去。PagedAttention 像 OS 虚拟内存一样把 KV 切成固定<strong>块</strong>按需分配、不要求连续、用完回收，还能跨请求<strong>共享前缀块</strong>。显存利用率和吞吐大增——是 vLLM 的核心。常配 continuous batching 把 GPU 喂满。</p></div>
+    </div>
+  </section>
+
+  <section class="concept">
+    <h2>别说错的话</h2>
+    <table class="comparison">
+      <tr><th>别这么说</th><th>为什么错</th></tr>
+      <tr><td class="bad">生成慢是因为算力不够</td><td>decode 卡的是内存带宽（搬 KV Cache），不是 FLOP；prefill 才算力密集。</td></tr>
+      <tr><td class="bad">上下文上限是模型"算不了"那么长</td><td>主因之一是显存放不下那么大的 KV Cache。</td></tr>
+      <tr><td class="bad">KV Cache 把 Q/K/V 都缓存</td><td>只缓存 K 和 V；旧词的 Q 之后用不到，不缓存。</td></tr>
+      <tr><td class="bad">KV Cache 是模型权重的一部分</td><td>它是推理时随上下文动态增长的临时缓存，和权重无关。</td></tr>
+      <tr><td class="bad">prefill 和 decode 性能特征一样</td><td>一个算力密集(TTFT)、一个访存密集(TPOT)，优化手段不同。</td></tr>
+    </table>
+  </section>
+
+  <section class="sources">
+    <h2>Sources</h2>
+    <ul>
+      <li data-idx="1"><a href="https://arxiv.org/abs/2309.06180">Kwon et al., "PagedAttention / vLLM", 2023</a></li>
+      <li data-idx="2"><a href="https://arxiv.org/abs/2309.17453">Xiao et al., "StreamingLLM (attention sinks)", 2023</a></li>
+      <li data-idx="3"><a href="https://arxiv.org/abs/2412.19437">DeepSeek-V3 Technical Report（MLA）, 2024</a></li>
+    </ul>
+  </section>
+
+  <nav class="page-nav">
+    <a href="../05_flash_attention/index.html"><span class="nav-label">&larr; 上一章</span><span class="nav-title">FlashAttention</span></a>
+    <a class="next" href="../07_arch_variants/index.html"><span class="nav-label">下一章 &rarr;</span><span class="nav-title">架构变体</span></a>
+  </nav>
+
+</div>
+</body>
+</html>

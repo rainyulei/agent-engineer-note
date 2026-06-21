@@ -1,0 +1,243 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>OKX Web3 AI Agent 面经（DeFi + LLM）</title>
+  <link rel="stylesheet" href="../assets/style.css">
+  <style>
+    pre.code{background:#0d1117;border:1px solid #30363d;border-radius:8px;padding:1rem 1.1rem;overflow-x:auto;font-size:0.82rem;line-height:1.55;color:#e6edf3;margin:1rem 0;}
+    pre.code .c{color:#8b949e;} pre.code .k{color:#ff7b72;} pre.code .s{color:#a5d6ff;} pre.code .n{color:#79c0ff;}
+    .worked{background:#161b22;border-left:3px solid var(--ac,#58a6ff);border-radius:0 8px 8px 0;padding:0.9rem 1.1rem;margin:1rem 0;font-size:0.92rem;}
+    .worked h4{margin:0 0 0.5rem;font-size:0.95rem;color:var(--ac,#58a6ff);}
+    .round{font-size:0.85rem;font-weight:600;color:var(--ac,#58a6ff);border:1px solid var(--ac,#58a6ff);border-radius:6px;padding:0.1rem 0.5rem;}
+  </style>
+</head>
+<body>
+<div class="container">
+
+  <nav class="breadcrumb">
+    <a href="../index.html">Index</a>
+    <span class="sep">/</span>
+    <span>42 OKX Web3 Agent 面经</span>
+  </nav>
+
+  <header class="page-header">
+    <span class="tag tag-surface">面试真题 · 联网核实</span>
+    <h1>OKX Web3 AI Agent 面经（DeFi + LLM）</h1>
+    <p class="subtitle">真实 OKX Web3「AI Agent 研发工程师（DeFi + LLM 方向）」岗面经：一面 + 二面 + 三面（技术负责人）+ HR，4 年经验。这岗<strong>既考 Solidity / 区块链 / DeFi，又考 AI Agent</strong>——两块都要硬。这一章把 Web3 那半（站里其它章不覆盖的）讲透，AI 那半链接到对应章节。零公式、关键词锚定。</p>
+    <a class="depth-toggle" href="deep.html">更深一层：EVM Gas 优化/DEX 路由/Session Keys/MEV 防护/链上安全 &rarr;</a>
+  </header>
+
+  <section class="step">
+    <span class="step-label">岗位 + 总览</span>
+    <h2>这岗在考什么</h2>
+    <p class="lead">OKX Web3 · Web3 AI Agent 研发工程师（DeFi + LLM）。面试者反馈：要求<strong>同时深入掌握区块链和 AI</strong>；一面"自然语言换币"场景题考实战、二面"模型幻觉风险控制"很犀利、三面更宏观。整体技术讨论很深，HR 也很 Web3。</p>
+    <div class="callout"><strong>核心心智：</strong>这岗 = <strong>智能合约/DeFi 工程师 + LLM Agent 工程师</strong>的合体。链上那半（EVM/Solidity/DeFi/账户抽象/合约安全）是站里其它章<strong>不覆盖</strong>的，所以本章重点补；AI 那半（RAG/ReAct/prompt 注入/幻觉/多 agent/eval/memory/工具设计）和站里 <a href="../09_rag/index.html" style="color:var(--ac)">09</a>/<a href="../10_agent/index.html" style="color:var(--ac)">10</a>/<a href="../27_prompt_engineering/index.html" style="color:var(--ac)">27</a>/<a href="../30_guardrails_safety/index.html" style="color:var(--ac)">30</a>/<a href="../37_multi_agent/index.html" style="color:var(--ac)">37</a> 直接对应。最值钱的是<strong>两者交汇处</strong>：让 agent 安全地操作链上资产。</div>
+  </section>
+
+  <!-- ============ 一面 ============ -->
+  <section class="step">
+    <span class="step-label">一面 · 区块链底层</span>
+    <h2>EVM / Solidity / DeFi / 账户抽象</h2>
+
+    <p><span class="round">EVM</span> <strong>opcode 层面 SLOAD 和 SSTORE 的 gas 为什么差这么多？</strong></p>
+    <div class="worked">
+      <h4>读 vs 写状态</h4>
+      <strong>SLOAD</strong>（读 storage）冷读约 2100 gas、热读 100（EIP-2929 后）；<strong>SSTORE</strong>（写 storage）从 0 改成非 0 约 <strong>20000 gas</strong>，改已有值约 5000。<br>
+      为什么写贵这么多：<strong>写 storage 会永久改变全网所有节点保存的状态</strong>、要写进状态 trie、增加链上存储负担——这是 EVM 最贵的操作之一；读只是查一下。<br>
+      → 落到 agent：链上写操作贵且不可逆，agent 的链上动作要尽量少写、批量、且必须有确认。
+    </div>
+
+    <p><span class="round">Solidity</span> <strong>delegatecall 和 call 的区别？delegatecall 改哪个地址的 storage？</strong></p>
+    <table class="comparison">
+      <tr><th></th><th>call</th><th>delegatecall</th></tr>
+      <tr><td>在谁的上下文执行</td><td>被调合约</td><td class="highlight"><strong>调用者自己</strong></td></tr>
+      <tr><td>改谁的 storage</td><td>被调合约的</td><td class="highlight"><strong>调用者(自己)的 storage</strong></td></tr>
+      <tr><td>msg.sender / msg.value</td><td>变成调用者合约</td><td>保持原始调用者</td></tr>
+      <tr><td>用途</td><td>普通跨合约调用</td><td><strong>代理合约</strong>（借别人代码、改自己状态）</td></tr>
+    </table>
+    <p class="note">一句话：delegatecall <strong>借代码、改自己的 storage</strong>——这是可升级合约的地基。</p>
+
+    <p><span class="round">可升级合约</span> <strong>Proxy + Implementation 的 storage slot 碰撞怎么解决？</strong></p>
+    <div class="worked">
+      <h4>碰撞问题 + EIP-1967</h4>
+      代理模式：<strong>Proxy 合约存状态 + 用 delegatecall 调 Implementation 的逻辑</strong>（升级只换 Implementation 地址，状态留在 Proxy）。问题：Proxy 自己也要存变量（如 implementation 地址），它和 Implementation 的变量可能占<strong>同一个 storage slot（slot 0、1…）→ 互相覆盖</strong>。<br>
+      解决：<strong>非结构化存储（EIP-1967）</strong>——把 proxy 的 implementation/admin 地址存在一个<strong>几乎不可能碰撞的随机 slot</strong>（如 <code>keccak256("eip1967.proxy.implementation") - 1</code>），避开 0/1/2 这些 Implementation 会用的槽。
+    </div>
+
+    <p><span class="round">DeFi</span> <strong>UniswapV3 vs V2？集中流动性 vs 恒定乘积？tick 是什么？</strong></p>
+    <ul>
+      <li><strong>V2 恒定乘积</strong>：<code>x·y=k</code>，流动性<strong>均匀铺在 0~∞ 整个价格区间</strong>——大部分资金永远用不上，资本效率低。</li>
+      <li><strong>V3 集中流动性</strong>：LP 可以把资金<strong>集中在一个价格区间</strong> [下限, 上限] 内提供，同样的钱在常用价位提供更深的深度，<strong>资本效率高几十倍</strong>；代价是价格走出区间就不赚手续费、且有更复杂的无常损失。</li>
+      <li><strong>tick</strong>：V3 把连续价格<strong>离散成一格格刻度（tick）</strong>，LP 选 [tickLower, tickUpper] 这个区间下单。tick 是价格的最小变动单位。</li>
+    </ul>
+
+    <p><span class="round">MEV</span> <strong>MEV 是什么？sandwich attack 原理？</strong></p>
+    <div class="worked">
+      <h4>三明治攻击</h4>
+      <strong>MEV（最大可提取价值）</strong>：矿工/验证者/搜索者通过<strong>重排、插入、审查</strong>区块内交易获取的额外利润。<br>
+      <strong>Sandwich（三明治）</strong>：攻击者在 mempool 看到一笔会推高价格的大买单 → ① <strong>抢先在它前面买入（front-run）</strong>→ ② 受害者那笔成交、把价格推更高 → ③ 攻击者<strong>在后面卖出（back-run）</strong>获利。受害者买在了更差的价格。<br>
+      防御：<strong>滑点保护</strong>、走<strong>私有交易池（Flashbots Protect）</strong>不暴露到公开 mempool、批量拍卖。<strong>这对换币 agent 直接相关</strong>——见二面场景题。
+    </div>
+
+    <p><span class="round">账户抽象</span> <strong>EIP-4337 是什么？UserOperation 执行流程？</strong></p>
+    <div class="worked">
+      <h4>EIP-4337 账户抽象（不改协议层）</h4>
+      目标：让<strong>智能合约钱包</strong>像普通账户（EOA）一样能发起交易，且支持社交恢复、批量交易、<strong>代付 gas（paymaster）</strong>、自定义验证——<strong>不用硬分叉</strong>。<br>
+      流程：用户签一个 <strong>UserOperation</strong>（伪交易）→ 发到一个<strong>专门的 alt-mempool</strong> → <strong>Bundler</strong> 把多个 UserOp 打包成一笔真实交易发给 <strong>EntryPoint 合约</strong> → EntryPoint 对每个 UserOp 调钱包合约的 <code>validateUserOp</code>（校验签名/付 gas）再 <code>execute</code>（执行用户想做的操作）。<br>
+      → 对 Web3 agent 很关键：账户抽象让 agent 能用<strong>可编程钱包</strong>（带限额、白名单、代付），比直接拿私钥安全得多。
+    </div>
+
+    <p><span class="round">手撕</span> <strong>带超时的 Promise.race</strong>：<code>Promise.race([任务, 超时Promise])</code>——再包一个 N 毫秒后 reject 的 timeout promise，谁先 settle 返回谁；超时就抛错。考你 JS 异步基本功。</p>
+  </section>
+
+  <!-- ============ 二面 ============ -->
+  <section class="step">
+    <span class="step-label">二面 · Agent × 链上</span>
+    <h2>LLM 选型 / ReAct / 链上交互 / 换币场景题 / 幻觉控制</h2>
+
+    <p><span class="round">选型</span> <strong>RAG vs Fine-tuning，你们 Agent 用哪种为什么？</strong>要"知道什么"（会变的链上数据、协议文档）→ <strong>RAG</strong>；要"会做什么"（固定风格/格式）→ 微调。DeFi agent 多用 RAG（链上数据天天变，不可能微调），详见 <a href="../19_finetuning/index.html" style="color:var(--ac)">第19章</a> / <a href="../16_in_context_learning/index.html" style="color:var(--ac)">ICL</a>。</p>
+
+    <p><span class="round">框架</span> <strong>ReAct 的 Thought/Action/Observation 循环怎么工作？</strong>ReAct = Reasoning + Acting：<strong>Thought</strong>（想"该干什么"）→ <strong>Action</strong>（选一个工具 + 填参数，如"查 ETH 余额"）→ <strong>Observation</strong>（执行工具拿到结果）→ 回到 Thought，直到给出最终答案。就是 <a href="../10_agent/index.html" style="color:var(--ac)">第10章</a>的"想→做→看"循环。</p>
+
+    <p><span class="round">链上交互</span> <strong>Agent 怎么和链上合约交互，直接 RPC 还是中间层？</strong>正确答案是<strong>有中间层</strong>，别让模型直接拼 RPC/交易。分层：模型只输出<strong>结构化意图</strong>（换多少、什么币）→ 中间层（确定性代码）负责<strong>解析地址、构造交易、校验、模拟、签名</strong>。理由：模型会幻觉错地址/金额，<strong>钱的操作不能信模型直接构造</strong>（见下两题）。</p>
+
+    <div class="worked">
+      <h4><span class="round" style="border-color:#f85149;color:#f85149">场景题（亮点）</span> 用户说"把钱包里 ETH 换成 USDC"，agent 怎么安全完成？</h4>
+      这题在考"你懂不懂钱不能乱动"。设计思路（按这个讲稳）：<br>
+      ① <strong>意图 + 参数解析</strong>：换多少？全部还是部分？可接受滑点？——<strong>参数缺就追问，绝不替用户猜金额</strong>。<br>
+      ② <strong>模型只表达意图，不构造交易</strong>：token 地址从<strong>白名单/链上解析</strong>得来，不让模型生成地址（会幻觉）。<br>
+      ③ <strong>走审计过的 DEX 路由</strong>（Uniswap/1inch router），查实时价、算预期输出、<strong>设滑点保护</strong>。<br>
+      ④ <strong>交易模拟（simulation/dry-run）</strong>先跑一遍看结果对不对、会不会失败。<br>
+      ⑤ <strong>防 MEV</strong>：滑点 + 私有 mempool（Flashbots）防三明治。<br>
+      ⑥ <strong>人工确认</strong>：把"换多少→预计到账多少→手续费→滑点→风险"摆给用户，<strong>用户确认后才签名</strong>——不可逆操作必须 human-in-the-loop。<br>
+      ⑦ 钱包最好用<strong>账户抽象（限额/白名单/会话密钥）</strong>而非裸私钥。<br>
+      → 核心一句：<strong>模型负责"理解意图"，确定性代码负责"安全执行"，钱的动作必须模拟 + 滑点 + 人工确认。</strong>
+    </div>
+
+    <p><span class="round">幻觉控制（亮点）</span> <strong>DeFi Agent 遇到模型幻觉导致链上操作错误怎么办？</strong></p>
+    <ul>
+      <li><strong>决策与执行分离</strong>：模型只产出<strong>结构化意图</strong>，执行由确定性代码做并<strong>严格校验</strong>（地址校验和、金额范围、token 白名单）。</li>
+      <li><strong>别让模型生成地址/金额</strong>：地址来自可信来源；模型给的一律当不可信、要校验。</li>
+      <li><strong>交易模拟</strong>先验证结果，<strong>不可逆操作人工确认</strong>，<strong>限额 + 白名单 DEX/合约</strong>，大额走多签/审批。</li>
+      <li>这就是 <a href="../30_guardrails_safety/index.html" style="color:var(--ac)">Guardrails</a> + <a href="../26_distributed_agents/index.html" style="color:var(--ac)">护栏</a>落到金融场景——爆炸半径=真金白银，护栏要最硬。</li>
+    </ul>
+
+    <p><span class="round">底层 + prompt</span> <strong>最有价值的 EIP？</strong>可答 <strong>EIP-1559</strong>（gas 费改革：base fee + 销毁，让费用更可预测）、ERC-20/721（代币标准）、EIP-4337（账户抽象）、EIP-1967（代理）。说清你选的那个解决了什么。<strong>prompt 注入</strong>：见 <a href="../30_guardrails_safety/index.html" style="color:var(--ac)">第30章</a>（system prompt 要素 + 致命三件套），在 DeFi 场景注入=可能骗 agent 转钱，护栏更要硬。</p>
+  </section>
+
+  <!-- ============ 三面 ============ -->
+  <section class="step">
+    <span class="step-label">三面 · 技术负责人</span>
+    <h2>合约安全 / 工具设计 / 记忆 / 评估 / 多Agent / 索引 / 后端</h2>
+
+    <p><span class="round">合约安全</span> <strong>重入攻击？CEI 模式？ReentrancyGuard 原理？</strong></p>
+    <div class="worked">
+      <h4>重入 + 两道防线</h4>
+      <strong>重入攻击</strong>：合约 A 给外部地址转账时，对方的 fallback <strong>回调 A 的同一函数</strong>，趁 A 还没更新余额就<strong>反复提款</strong>（The DAO 事件，2016）。<br>
+      <strong>CEI 模式（Checks-Effects-Interactions）</strong>：先<strong>检查</strong>条件 → 先<strong>改自己的状态</strong>（如把余额清零）→ <strong>最后</strong>才做外部调用/转账。这样回调进来时状态已更新，取不到钱。<br>
+      <strong>ReentrancyGuard</strong>：一个 <code>nonReentrant</code> 修饰器，用一个锁变量 <code>_status</code>，进函数设"已进入"、退出复位；重入时检测到锁直接 revert。OpenZeppelin 的标准实现。<br>
+      → 两者配合：CEI 是写法纪律、ReentrancyGuard 是兜底锁。
+    </div>
+
+    <p><span class="round">工具设计</span> <strong>tool calling 怎么设计、工具描述怎么写让模型理解？</strong>清晰命名 + 准确描述"<strong>什么时候用</strong>" + 参数 schema 带说明 + 错误信息可读（让模型自纠）+ 别给太多工具。详见 <a href="../10_agent/deep.html" style="color:var(--ac)">第10章 §3 工具设计</a>。链上场景额外：危险工具（转账/swap）要带确认 + 限额。</p>
+
+    <p><span class="round">记忆</span> <strong>context window 有限，长链上历史数据怎么做 memory 管理？</strong>不全塞——<strong>滑动窗口 + 摘要压缩 + 检索式记忆</strong>（链上历史存外部，每轮只检索相关几条），见 <a href="../33_memory/index.html" style="color:var(--ac)">第33章</a>。链上数据用索引服务（The Graph）查、按需取，而不是把全部交易历史灌进上下文。</p>
+
+    <p><span class="round">评估</span> <strong>怎么量化 Agent 准确率，用 LangSmith 吗？</strong>建 golden 集 + 任务成功率 + 轨迹评估 + LLM-as-judge（见 <a href="../24_evaluation/index.html" style="color:var(--ac)">第24章</a>），用 <a href="../35_observability/index.html" style="color:var(--ac)">LangSmith/Langfuse trace</a> 记录每步、回放定位。DeFi 场景还要专门测"会不会构造出错误/危险交易"。</p>
+
+    <p><span class="round">多Agent</span> <strong>AutoGPT/CrewAI 还是自己实现，为什么？</strong>先判断真需要多 agent 吗（<a href="../37_multi_agent/index.html" style="color:var(--ac)">第37章</a>：默认单 agent，多 agent 约 15× token）。生产常<strong>自己实现</strong>或用更可控的 LangGraph，而非 AutoGPT（太自主难控）——金融场景要可控、可审计、可人工介入。</p>
+
+    <p><span class="round">链上索引</span> <strong>The Graph 用过吗？局限？</strong>The Graph 是<strong>去中心化链上数据索引</strong>协议，用 subgraph 定义索引规则、GraphQL 查询。局限：<strong>索引有延迟</strong>（非实时，跟链有滞后）、复杂聚合查询受限、subgraph 开发/同步成本、依赖 indexer 网络、重索引慢。实时性要求高的 agent 要配自建索引或直接读节点。</p>
+
+    <p><span class="round">后端</span> <strong>Python asyncio vs 多线程，Agent 服务用 async 吗，踩过什么坑？</strong></p>
+    <div class="worked">
+      <h4>asyncio vs 线程（agent 服务高频）</h4>
+      <strong>asyncio</strong>：单线程事件循环 + 协程，协作式并发，适合 <strong>IO 密集</strong>（agent 大量等 LLM/RPC/DB）。<strong>多线程</strong>：受 <strong>GIL</strong> 限制，CPU 密集并行不了（同一时刻只一个线程跑 Python 字节码），但 IO 时会释放 GIL。<br>
+      <strong>最大的坑</strong>：在 async 里<strong>调了阻塞调用</strong>（同步 HTTP、重 CPU 计算）→ <strong>卡死整个事件循环</strong>，所有并发请求一起卡。解法：阻塞活用 <code>run_in_executor</code> 丢到线程池。<br>
+      → agent 服务多是 IO 密集（等模型/链），<strong>适合 async</strong>，但要保证全链路非阻塞。
+    </div>
+
+    <p><span class="round">行业观点</span> <strong>完全自主的链上 Agent 最大风险是什么？</strong>钱不可逆 + 模型不可靠：<strong>幻觉/被注入导致的错误链上操作无法撤销</strong>。所以业界共识是<strong>"自主决策、受限执行"</strong>——agent 可以自主规划，但动钱的执行要限额、白名单、模拟、人工确认。完全无人值守动大额链上资产，目前风险不可接受。</p>
+
+    <p><span class="round">手撕</span> <strong>带通配符的 Trie（前缀树）</strong>：节点存子节点 map + 是否词尾；insert 按字符建链；search 遇到 <code>.</code> 通配符就<strong>递归尝试所有子节点</strong>（LeetCode 211）。考数据结构基本功。（另一轮还考了 LeetCode 460 LFU Cache、Promise.race。）</p>
+  </section>
+
+  <!-- ============ HR + 系统设计 ============ -->
+  <section class="step">
+    <span class="step-label">HR 面 + 系统设计</span>
+    <h2>行为题 + 一道大设计题</h2>
+    <p>HR 面问得很 Web3：求职动机（为什么交易所/对 OKX 了解）、离职原因、个人兴趣（"平时自己搞链上项目吗、有钱包地址分享吗"）、学习成长（怎么同时跟上 Web3 + AI）、技术沉淀（文档/分享/开源）、团队协作（有没有和海外团队合作，OKX 全球化）、薪酬期望 + 期权怎么看、工作地点（能否远程/香港/迪拜）、反问。<strong>这些行为题靠你的真实经历准备</strong>，重点体现"既懂 Web3 又懂 AI、能在快变领域持续学习"。</p>
+    <div class="worked">
+      <h4>系统设计题：设计一个链上资产管理 AI Agent 平台（多链、多钱包、自然语言）</h4>
+      把它当 <a href="../36_system_design/index.html" style="color:var(--ac)">LLM System Design</a> + Web3 的合体来答：<br>
+      ① <strong>意图层</strong>：NLU 解析用户自然语言 → 结构化意图（查询/转账/swap/质押）。<br>
+      ② <strong>编排层</strong>：<a href="../10_agent/index.html" style="color:var(--ac)">agent</a> 规划多步、调工具；区分只读（查余额/行情）和写（动钱）。<br>
+      ③ <strong>链抽象层</strong>：多链统一接口（EVM 链 + 非 EVM），多钱包管理（最好账户抽象 + 会话密钥/限额）。<br>
+      ④ <strong>执行层</strong>：确定性代码构造交易 + 模拟 + 滑点 + MEV 防护 + 签名；写操作走<strong>人工确认</strong>。<br>
+      ⑤ <strong>数据层</strong>：链上数据用 The Graph/自建索引 + 缓存（Redis），协议文档用 <a href="../09_rag/index.html" style="color:var(--ac)">RAG</a>。<br>
+      ⑥ <strong>安全/风控层</strong>：白名单、限额、幻觉防护、审计日志、<a href="../35_observability/index.html" style="color:var(--ac)">trace</a>。<br>
+      → 主线：<strong>自然语言→意图→（只读直接答/写操作经模拟+确认）→执行</strong>，安全和风控贯穿全程。
+    </div>
+  </section>
+
+  <section class="concept">
+    <h2>面试会这么问（这岗最该背熟的）</h2>
+    <div class="interview-qa" onclick="this.classList.toggle('open')">
+      <div class="question">用户说"把 ETH 换成 USDC"，你的 Agent 怎么安全完成？</div>
+      <div class="answer"><p>① 解析意图+参数，<strong>缺参数追问别猜金额</strong>；② <strong>模型只表达意图，不构造交易/不生成地址</strong>（地址从白名单/链上解析）；③ 走审计过的 DEX 路由、查实时价、<strong>设滑点保护</strong>；④ <strong>交易模拟</strong>先验证；⑤ 防 MEV（滑点+私有 mempool 防三明治）；⑥ <strong>人工确认</strong>后才签名（不可逆操作必须 human-in-the-loop）；⑦ 钱包用账户抽象（限额/白名单）。核心：模型理解意图、确定性代码安全执行、动钱必须模拟+滑点+确认。</p></div>
+    </div>
+    <div class="interview-qa" onclick="this.classList.toggle('open')">
+      <div class="question">delegatecall 和 call 区别？可升级合约的 storage 碰撞怎么解决？</div>
+      <div class="answer"><p>call 在<strong>被调合约</strong>上下文执行、改它的 storage；<strong>delegatecall 借被调合约的代码、在调用者自己的上下文执行、改调用者自己的 storage</strong>（msg.sender 不变）——这是代理合约的基础。可升级合约：Proxy 存状态 + delegatecall 调 Implementation 逻辑，升级只换 Implementation 地址。<strong>storage 碰撞</strong>（Proxy 和 Implementation 的变量占同一 slot 互相覆盖）用 <strong>EIP-1967 非结构化存储</strong>解决——把 implementation 地址存在 <code>keccak256("eip1967.proxy.implementation")-1</code> 这种几乎不可能碰撞的随机 slot。</p></div>
+    </div>
+    <div class="interview-qa" onclick="this.classList.toggle('open')">
+      <div class="question">重入攻击是什么？CEI 和 ReentrancyGuard 怎么防？</div>
+      <div class="answer"><p>合约转账时对方 fallback 回调同一函数、趁状态没更新反复提款（The DAO）。<strong>CEI</strong>：先 Checks 检查 → Effects 先改自己状态（余额清零）→ Interactions 最后才外部调用，回调进来已无钱可取。<strong>ReentrancyGuard</strong>：nonReentrant 修饰器用锁变量，重入检测到锁直接 revert。CEI 是写法纪律、Guard 是兜底锁，配合用。</p></div>
+    </div>
+    <div class="interview-qa" onclick="this.classList.toggle('open')">
+      <div class="question">DeFi Agent 怎么控模型幻觉导致的链上错误操作？</div>
+      <div class="answer"><p><strong>决策与执行分离</strong>：模型只产结构化意图，确定性代码执行 + 严格校验（地址校验和、金额范围、token 白名单）；<strong>不让模型生成地址/金额</strong>；<strong>交易模拟</strong>先验证；<strong>不可逆操作人工确认</strong>；限额 + 白名单 DEX + 大额多签。本质是把 <a href="../30_guardrails_safety/index.html" style="color:var(--ac)">Guardrails</a> 落到金融场景——爆炸半径=真金白银，护栏最硬。完全自主动大额是不可接受的风险。</p></div>
+    </div>
+    <div class="interview-qa" onclick="this.classList.toggle('open')">
+      <div class="question">EIP-4337 账户抽象是什么？对 Web3 agent 有什么用？</div>
+      <div class="answer"><p>不改协议层让<strong>智能合约钱包</strong>像 EOA 一样发交易：用户签 <strong>UserOperation</strong> → 发到 alt-mempool → <strong>Bundler</strong> 打包成真实交易给 <strong>EntryPoint</strong> → EntryPoint 调钱包合约 validateUserOp + execute。支持社交恢复、批量、<strong>代付 gas（paymaster）</strong>、自定义验证。对 agent：可用<strong>可编程钱包</strong>（限额、白名单、会话密钥），比裸私钥安全得多。</p></div>
+    </div>
+    <div class="interview-qa" onclick="this.classList.toggle('open')">
+      <div class="question">Python asyncio 和多线程区别？agent 服务踩过什么坑？</div>
+      <div class="answer"><p>asyncio 单线程事件循环+协程，适合 <strong>IO 密集</strong>（agent 等 LLM/RPC）；多线程受 <strong>GIL</strong> 限制、CPU 密集并行不了。最大的坑：在 async 里<strong>调了阻塞调用会卡死整个事件循环</strong>、所有并发一起卡——阻塞活要用 run_in_executor 丢线程池。agent 服务多 IO 密集，适合 async，但要全链路非阻塞。</p></div>
+    </div>
+  </section>
+
+  <section class="concept">
+    <h2>别说错的话</h2>
+    <table class="comparison">
+      <tr><th>别这么说</th><th>为什么错</th></tr>
+      <tr><td class="bad">让 agent 直接根据用户话构造并签名转账交易</td><td>模型会幻觉错地址/金额；要决策与执行分离 + 模拟 + 人工确认。</td></tr>
+      <tr><td class="bad">delegatecall 改的是被调合约的 storage</td><td>改的是<strong>调用者自己</strong>的 storage（这就是它能做代理的原因）。</td></tr>
+      <tr><td class="bad">SLOAD 和 SSTORE gas 差不多</td><td>写 storage（SSTORE）远贵于读，因为永久改变全网状态。</td></tr>
+      <tr><td class="bad">CEI 和 ReentrancyGuard 二选一就行</td><td>CEI 是写法纪律、Guard 是兜底锁，配合更稳。</td></tr>
+      <tr><td class="bad">The Graph 是实时的</td><td>索引有延迟，实时性要求高要自建索引/直读节点。</td></tr>
+      <tr><td class="bad">完全自主的链上 agent 越自主越好</td><td>钱不可逆 + 模型不可靠，最大风险是错误操作不可撤销；要"自主决策、受限执行"。</td></tr>
+    </table>
+  </section>
+
+  <section class="sources">
+    <h2>Sources</h2>
+    <ul>
+      <li data-idx="1"><a href="https://eips.ethereum.org/EIPS/eip-1967">EIP-1967 — Proxy Storage Slots</a></li>
+      <li data-idx="2"><a href="https://eips.ethereum.org/EIPS/eip-4337">EIP-4337 — Account Abstraction (UserOperation)</a></li>
+      <li data-idx="3"><a href="https://docs.openzeppelin.com/contracts/4.x/api/security#ReentrancyGuard">OpenZeppelin — ReentrancyGuard</a></li>
+      <li data-idx="4"><a href="https://docs.uniswap.org/concepts/protocol/concentrated-liquidity">Uniswap V3 — Concentrated Liquidity</a></li>
+    </ul>
+  </section>
+
+  <nav class="page-nav">
+    <a href="../41_agent_infra/index.html"><span class="nav-label">&larr; 上一篇</span><span class="nav-title">Agent 二面：工程/基建/安全</span></a>
+    <a class="next" href="../43_kuaishou_agent/index.html"><span class="nav-label">下一篇 &rarr;</span><span class="nav-title">快手 AI Agent 一面</span></a>
+  </nav>
+
+</div>
+</body>
+</html>

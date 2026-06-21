@@ -1,0 +1,131 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>可观测 / LLMOps</title>
+  <link rel="stylesheet" href="../assets/style.css">
+  <style>
+    pre.code{background:#0d1117;border:1px solid #30363d;border-radius:8px;padding:1rem 1.1rem;overflow-x:auto;font-size:0.8rem;line-height:1.5;color:#e6edf3;margin:1rem 0;}
+    pre.code .c{color:#8b949e;} pre.code .k{color:#79c0ff;} pre.code .s{color:#a5d6ff;}
+    .worked{background:#161b22;border-left:3px solid var(--ac,#58a6ff);border-radius:0 8px 8px 0;padding:0.9rem 1.1rem;margin:1rem 0;font-size:0.92rem;}
+    .worked h4{margin:0 0 0.5rem;font-size:0.95rem;color:var(--ac,#58a6ff);}
+  </style>
+</head>
+<body>
+<div class="container">
+
+  <nav class="breadcrumb">
+    <a href="../index.html">Index</a>
+    <span class="sep">/</span>
+    <span>35 可观测 / LLMOps</span>
+  </nav>
+
+  <header class="page-header">
+    <span class="tag tag-surface">工程与上线</span>
+    <h1>可观测 / LLMOps：上线后你怎么知道它好不好</h1>
+    <p class="subtitle">传统服务看 QPS、错误率、延迟就够。LLM/agent 应用<strong>输出不确定、还会悄悄变差</strong>——你得额外盯<strong>质量、成本、每一步的轨迹</strong>。这一章给一个真实的 trace 长什么样、该盯哪些指标、和"观测→评测→灰度"的闭环。零公式、关键词锚定，agent 开发者视角。</p>
+    <a class="depth-toggle" href="deep.html">更深一层：OTel GenAI 语义/在线质量评估/成本归因/A-B 测试 &rarr;</a>
+  </header>
+
+  <section class="step">
+    <span class="step-label">为什么特殊</span>
+    <h2>LLM 应用比普通服务多了三个麻烦</h2>
+    <ul>
+      <li><strong>输出不确定：</strong>同样输入未必同样输出，不能用"等于期望值"判对错。</li>
+      <li><strong>会悄悄变差：</strong>模型升级、数据漂移、用户问法变化 → 质量慢慢退化，<strong>不报错但变差</strong>，传统监控（看错误率）完全发现不了。</li>
+      <li><strong>多步且黑盒：</strong>agent 一次任务调好几次模型、好几个工具，错在哪一步不 trace 根本不知道。</li>
+    </ul>
+  </section>
+
+  <section class="step">
+    <span class="step-label">trace</span>
+    <h2>核心：每次请求的全链路 trace 长什么样</h2>
+    <p class="lead">LLM 可观测的核心是 <strong>trace（轨迹）</strong>——把一次请求拆成一串<strong>嵌套的 span（步骤）</strong>，每步记下输入、输出、耗时、token、成本。出问题时能<strong>回放定位到具体哪一步</strong>。一个 agent 请求的 trace 大致长这样：</p>
+    <pre class="code"><span class="c">trace: "用户问：这房子在洪水区吗"  总耗时 4.2s  总成本 $0.018</span>
+├─ <span class="k">span</span> retrieve        <span class="c">120ms</span>  query→向量→召回 5 块
+├─ <span class="k">span</span> rerank          <span class="c">80ms</span>   5 块→精排 top-3
+├─ <span class="k">span</span> llm.generate    <span class="c">3.8s</span>   in=2100tok out=180tok  $0.017  model=opus
+│   ├─ prompt: "依据【资料】回答…"
+│   └─ output: "是，位于 X 类洪水区（依据 LIM 第3页）"
+└─ <span class="k">span</span> guardrail.output <span class="c">40ms</span>  PII 检查 ✓  引用校验 ✓</pre>
+    <p>有了这个，一旦答错，你能立刻看出是<strong>retrieve 没召回对的块</strong>、还是<strong>召回对了但 llm 答错</strong>、还是<strong>被 guardrail 拦了</strong>——这就是 trace 比"只看最终输出"多给的定位能力。<strong>trace 要在设计时就埋好</strong>，否则多步黑盒事后没法查。</p>
+  </section>
+
+  <section class="step">
+    <span class="step-label">观测什么</span>
+    <h2>要盯的几类指标</h2>
+    <table class="comparison">
+      <tr><th>维度</th><th>看什么</th></tr>
+      <tr><td><strong>Trace（轨迹）</strong></td><td>每步的 prompt/检索/工具调用/输入输出/耗时——出问题回放定位。agent 必备。</td></tr>
+      <tr><td><strong>延迟</strong></td><td><strong>TTFT</strong>（首 token）、<strong>TPOT</strong>（每后续 token）、总时长、各步耗时（接 <a href="../06_kv_cache/index.html" style="color:var(--ac)">第6章</a>两阶段）。</td></tr>
+      <tr><td><strong>成本</strong></td><td>每请求/每用户的 token 和钱、贵模型占比、<a href="../25_caching_redis/index.html" style="color:var(--ac)">缓存命中率</a>（接 <a href="../32_tokenization/index.html" style="color:var(--ac)">token</a>）。</td></tr>
+      <tr><td><strong>质量</strong></td><td>用户反馈（👍/👎）、<a href="../24_evaluation/index.html" style="color:var(--ac)">LLM-as-judge</a> 在线打分、<a href="../09_rag/deep.html" style="color:var(--ac)">faithfulness</a>/幻觉率。最难也最关键。</td></tr>
+      <tr><td><strong>错误 / 失败</strong></td><td>工具失败率、超时、重试次数、护栏触发次数（接 <a href="../30_guardrails_safety/index.html" style="color:var(--ac)">Guardrails</a>）。</td></tr>
+    </table>
+    <div class="callout"><strong>隐式质量信号（线上没有标准答案时最实用）：</strong>用户有没有<strong>复制/采纳</strong>答案、有没有<strong>追问重述</strong>（说明答得不好）、<strong>会话时长/留存</strong>、点踩率。这些不需要 ground truth，是线上质量的"代理指标"。</div>
+  </section>
+
+  <section class="step">
+    <span class="step-label">闭环</span>
+    <h2>LLMOps：观测 → 评估 → 改进的循环</h2>
+    <div class="worked">
+      <h4>一个真实闭环长什么样</h4>
+      ① 线上 trace + 👎 反馈，挑出<strong>差案例</strong>（答错/幻觉/被投诉的那些）。<br>
+      ② 把差案例<strong>攒进 <a href="../24_evaluation/index.html" style="color:var(--ac)">golden 测试集</a></strong>（呼应 <a href="../12_project_oneroof/index.html" style="color:var(--ac)">OneRoof 反馈闭环</a>）。<br>
+      ③ 改 prompt/换模型/调 RAG 前，先在测试集上<strong>跑回归</strong>，确认没"修了 A 坏了 B"。<br>
+      ④ <strong>灰度/A-B</strong> 小流量上线，盯在线指标没退化再放量。<br>
+      → 这样"线上发现的问题"会变成"离线防回归的测试"，越跑越稳。这就是 LLMOps 的核心循环。
+    </div>
+    <div class="callout"><strong>工具与标准：</strong>带 trace 的 LLM 可观测平台 <strong>LangSmith、Langfuse、Phoenix/Arize、Braintrust、Helicone</strong>；底层正在标准化到 <strong>OpenTelemetry 的 GenAI 语义约定</strong>（统一"一个 LLM 调用该记哪些字段"）。流量大时 trace 要<strong>采样</strong>（不必每条都全量存，按比例 + 出错的必存）。重点不是用哪个，而是有没有这套"观测→评测→灰度"闭环。</div>
+  </section>
+
+  <section class="concept">
+    <h2>面试会这么问</h2>
+    <div class="interview-qa" onclick="this.classList.toggle('open')">
+      <div class="question">LLM 应用的可观测和普通服务有什么不同？</div>
+      <div class="answer"><p>普通服务看错误率/延迟/QPS 就够；LLM 应用还要盯<strong>质量</strong>（输出不确定、会<strong>不报错地悄悄退化</strong>，传统监控发现不了）、<strong>成本</strong>（token/钱）、和<strong>每一步的 trace</strong>（agent 多步黑盒，不 trace 没法定位）。核心多了"质量监控"和"全链路轨迹"这两件普通服务没有的事。</p></div>
+    </div>
+    <div class="interview-qa" onclick="this.classList.toggle('open')">
+      <div class="question">线上 agent 出了个错，你怎么定位？trace 要记什么？</div>
+      <div class="answer"><p>靠 <strong>trace</strong>：把一次请求拆成嵌套 span（retrieve / rerank / llm.generate / guardrail …），每步记<strong>输入、输出、耗时、token、成本、用的模型</strong>。回放就能看出是检索没召回、还是召回对了模型答错、还是被护栏拦了——定位到具体那一环。trace 要<strong>设计时就埋</strong>，否则多步黑盒事后查不了。</p></div>
+    </div>
+    <div class="interview-qa" onclick="this.classList.toggle('open')">
+      <div class="question">线上没有标准答案，怎么监控质量？</div>
+      <div class="answer"><p>两条：① <strong>无参考自动评估</strong>——LLM-as-judge 在线打分、faithfulness/幻觉检测、安全检查（不需要 ground truth）；② <strong>隐式用户信号</strong>——点踩率、有没有复制/采纳答案、有没有追问重述、会话留存。再把发现的差案例<strong>沉淀回 golden 集</strong>做离线回归，形成闭环。</p></div>
+    </div>
+    <div class="interview-qa" onclick="this.classList.toggle('open')">
+      <div class="question">怎么防止改了 prompt/换了模型反而变差？</div>
+      <div class="answer"><p>建<strong>评测集 + 离线回归</strong>：把线上差案例攒成 golden set，任何改动先跑分确认没退化（防"修 A 坏 B"）；再<strong>灰度/A-B</strong> 小流量上线、盯在线指标没掉再放量。这就是 LLMOps 的"观测→评测→灰度"闭环。</p></div>
+    </div>
+  </section>
+
+  <section class="concept">
+    <h2>别说错的话</h2>
+    <table class="comparison">
+      <tr><th>别这么说</th><th>为什么错</th></tr>
+      <tr><td class="bad">看错误率和延迟就够了</td><td>LLM 还会"不报错但变差"，必须额外监控质量。</td></tr>
+      <tr><td class="bad">上线测过一次就一直没问题</td><td>模型升级/数据漂移会让质量退化，要持续评估。</td></tr>
+      <tr><td class="bad">不用 trace 也能查 agent 问题</td><td>多步黑盒，没有 trace 根本定位不到错在哪一步。</td></tr>
+      <tr><td class="bad">线上没标准答案就没法监控质量</td><td>有无参考评估（judge/faithfulness）+ 隐式信号（点踩/采纳/追问）。</td></tr>
+      <tr><td class="bad">trace 必须每条全量存</td><td>流量大要采样（按比例 + 出错必存），否则存储爆炸。</td></tr>
+    </table>
+  </section>
+
+  <section class="sources">
+    <h2>Sources</h2>
+    <ul>
+      <li data-idx="1"><a href="https://docs.smith.langchain.com/">LangSmith — Tracing &amp; Evaluation</a></li>
+      <li data-idx="2"><a href="https://langfuse.com/docs">Langfuse — LLM Observability</a></li>
+      <li data-idx="3"><a href="https://opentelemetry.io/docs/specs/semconv/gen-ai/">OpenTelemetry — GenAI Semantic Conventions</a></li>
+    </ul>
+  </section>
+
+  <nav class="page-nav">
+    <a href="../34_frameworks/index.html"><span class="nav-label">&larr; 上一篇</span><span class="nav-title">框架 / LangChain</span></a>
+    <a class="next" href="../36_system_design/index.html"><span class="nav-label">下一篇 &rarr;</span><span class="nav-title">LLM System Design</span></a>
+  </nav>
+
+</div>
+</body>
+</html>

@@ -1,0 +1,218 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>加密交易所 Lead Agent 岗（MAS / RL / 认知架构）</title>
+  <link rel="stylesheet" href="../assets/style.css">
+  <style>
+    pre.code{background:#0d1117;border:1px solid #30363d;border-radius:8px;padding:1rem 1.1rem;overflow-x:auto;font-size:0.82rem;line-height:1.55;color:#e6edf3;margin:1rem 0;}
+    pre.code .c{color:#8b949e;} pre.code .k{color:#ff7b72;} pre.code .s{color:#a5d6ff;} pre.code .n{color:#79c0ff;}
+    .worked{background:#161b22;border-left:3px solid var(--ac,#58a6ff);border-radius:0 8px 8px 0;padding:0.9rem 1.1rem;margin:1rem 0;font-size:0.92rem;}
+    .worked h4{margin:0 0 0.5rem;font-size:0.95rem;color:var(--ac,#58a6ff);}
+    .round{font-size:0.85rem;font-weight:600;color:var(--ac,#58a6ff);border:1px solid var(--ac,#58a6ff);border-radius:6px;padding:0.1rem 0.5rem;}
+    .q{font-weight:700;color:var(--ac,#58a6ff);margin:1.1rem 0 0.2rem;}
+  </style>
+</head>
+<body>
+<div class="container">
+
+  <nav class="breadcrumb">
+    <a href="../index.html">Index</a>
+    <span class="sep">/</span>
+    <span>47 加密交易所 Lead Agent 岗</span>
+  </nav>
+
+  <header class="page-header">
+    <span class="tag tag-surface">岗位定向 · 按真实 JD</span>
+    <h1>加密交易所 Lead AI Agent 岗（MAS / RL / 认知架构）</h1>
+    <p class="subtitle">对应一份真实 JD：<strong>为加密货币交易所设计自主 AI Agent（客服 / 交易机器人 / 风控 / 反欺诈）、构建多智能体系统(MAS)、做目标导向 + 推理 + 规划 + 强化学习智能体、带团队定路线</strong>（PhD/硕士 + 10 年）。这是 <strong>Lead/资深</strong> 岗，几乎不考链上底层（那是 <a href="../42_okx_web3_agent/index.html" style="color:var(--ac)">第42章</a>那种初级 DeFi 岗），考的是 <strong>agent 体系设计 + RL 决策 + 系统化落地 + 技术判断</strong>。本章补站里没覆盖的五块缺口。</p>
+    <a class="depth-toggle" href="deep.html">Deep：RL 交易实现 / MAS 通信协议 / 认知架构 BDI / 框架选型决策树 &rarr;</a>
+  </header>
+
+  <section class="step">
+    <span class="step-label">岗位拆解</span>
+    <h2>这份 JD 到底在考什么</h2>
+    <div class="callout"><strong>把 JD 翻译成考点：</strong>① 自主 agent 的<strong>全生命周期</strong>（设计→开发→评估→上线→持续优化）；② <strong>MAS 多智能体系统</strong>怎么设计（角色、通信、协调、KPI）；③ <strong>目标导向 + 推理 + 规划 + 强化学习</strong>智能体；④ <strong>认知架构</strong>和 AGI/LLM-agent 趋势判断；⑤ 框架选型（AutoGPT/OpenAgents/LangGraph/Langfuse/Dify/Coze）；⑥ <strong>加密交易场景</strong>的可扩展/安全/合规；⑦ 带团队、定 AI 路线图。</div>
+    <p class="lead">站里已覆盖：上下文工程(<a href="../27_prompt_engineering/index.html" style="color:var(--ac)">27</a>)、记忆(<a href="../33_memory/index.html" style="color:var(--ac)">33</a>)、工具使用(<a href="../10_agent/deep.html" style="color:var(--ac)">10</a>)、评测(<a href="../24_evaluation/index.html" style="color:var(--ac)">24</a>)、可观测(<a href="../35_observability/index.html" style="color:var(--ac)">35</a>)、护栏(<a href="../30_guardrails_safety/index.html" style="color:var(--ac)">30</a>)、系统设计(<a href="../36_system_design/index.html" style="color:var(--ac)">36</a>)、多 agent 入门(<a href="../37_multi_agent/index.html" style="color:var(--ac)">37</a>)。<strong>本章专补五个缺口：RL 决策智能体、MAS 设计深度、认知架构/目标导向、框架全景、加密领域 agent（交易/风控/反欺诈/合规）。</strong></p>
+  </section>
+
+  <section class="step">
+    <span class="step-label">缺口 1 · 强化学习决策</span>
+    <h2>RL 决策智能体（不是 RLHF）</h2>
+    <p>JD 写"<strong>基于强化学习的决策</strong>"，这和站里 <a href="../19_finetuning/index.html" style="color:var(--ac)">第19/20章</a>的 <strong>RLHF/DPO</strong> 不是一回事——RLHF 是拿 RL 调<strong>语言模型的输出风格/对齐</strong>；这里说的是让 agent 在<strong>序列决策环境里学策略</strong>（交易、做市、风控该不该拦）。先把概念分清，面试最容易在这里露怯。</p>
+    <div class="worked">
+      <h4>RL 基本盘（用一句话锚定每个词）</h4>
+      <strong>MDP</strong>：状态 state → 动作 action → 奖励 reward → 新状态，目标是<strong>最大化长期累计奖励</strong>（不是单步）。<br>
+      <strong>价值类（value-based，如 DQN）</strong>：学"每个状态/动作有多值钱"(Q 值)，按最高 Q 选动作。适合<strong>离散动作</strong>（买/卖/持有）。<br>
+      <strong>策略类（policy-gradient，如 PPO）</strong>：直接学"该以多大概率做哪个动作"的策略。适合<strong>连续动作</strong>（下多少仓位）。<strong>PPO</strong> 是目前最常用的稳定算法（也是 RLHF 用的那个）。<br>
+      <strong>actor-critic</strong>：actor 出动作、critic 评好坏，两者配合，降方差。<br>
+      <strong>exploration vs exploitation</strong>：探索新动作 vs 用已知最优——交易里探索过头=真亏钱，这是核心张力。
+    </div>
+    <p class="q">为什么交易/风控不能简单套 RL？（面试爱追这个）</p>
+    <ul>
+      <li><strong>非平稳环境</strong>：金融市场分布一直变，昨天学的策略今天失效（distribution shift），不像游戏环境稳定。</li>
+      <li><strong>奖励设计极难</strong>：只用"赚钱"当 reward → agent 学会高风险豪赌；要把<strong>风险/回撤/夏普比</strong>放进 reward（reward shaping），否则学出的策略上线就爆。</li>
+      <li><strong>探索代价是真钱</strong>：在线探索=拿真实资金试错，不可接受。所以多用 <strong>offline RL（离线 RL）</strong>——只从历史数据学，不在线试错；或先在<strong>模拟器/回测环境</strong>里训练再灰度。</li>
+      <li><strong>信用分配</strong>：一笔交易的盈亏要等很久才知道，奖励稀疏且延迟，难归因到具体动作。</li>
+      <li><strong>过拟合历史</strong>：回测赚翻、实盘亏穿，因为策略记住了历史噪声（survivorship/lookahead bias）。</li>
+    </ul>
+    <div class="callout callout-warn"><strong>当下现实：</strong>生产里"交易机器人"很少是纯端到端 RL 直接动钱。常见是 <strong>RL/预测模型出信号 + 确定性风控层做仓位与限额 + 人审大额</strong>。LLM agent 更多负责<strong>编排、解释、调用工具、监控</strong>，RL 负责<strong>窄而明确的决策子问题</strong>。能讲清"哪里用 RL、哪里不用、为什么"，比背算法更值钱。</div>
+    <p class="note">延伸：RLHF/对齐见 <a href="../19_finetuning/index.html" style="color:var(--ac)">第19章</a>；reward 与评测的关系见 <a href="../24_evaluation/index.html" style="color:var(--ac)">第24章</a>。</p>
+  </section>
+
+  <section class="step">
+    <span class="step-label">缺口 2 · MAS 设计</span>
+    <h2>多智能体系统怎么设计（不止"要不要用"）</h2>
+    <p><a href="../37_multi_agent/index.html" style="color:var(--ac)">第37章</a>讲了"默认单 agent、多 agent 约 15× token、什么时候才上"。这岗是 Lead，要能<strong>设计 MAS</strong>，所以往下一层：角色、通信、协调、冲突、KPI、失败模式。</p>
+    <div class="worked">
+      <h4>设计 MAS 的六个决策点</h4>
+      <strong>① 拓扑</strong>：最稳的是 <strong>orchestrator-worker（主管-下属）</strong>——一个编排者拆任务、派给专职 worker、汇总；其次是 <strong>pipeline（流水线）</strong>、<strong>群聊/辩论（debate）</strong>。<strong>少用全连接自由对话</strong>（不可控、token 爆炸、易跑偏）。<br>
+      <strong>② 角色划分</strong>：按<strong>能力/权限/数据域</strong>切，不是按"多几个 agent 显得厉害"切。例：行情分析 agent、风控 agent、执行 agent、客服 agent，各自权限不同。<br>
+      <strong>③ 通信</strong>：消息传递要<strong>结构化</strong>（schema 化，别让 agent 之间发自由文本互相幻觉）；只传必要信息，防 <strong>context pollution（一个 agent 的废话污染全队上下文）</strong>。<br>
+      <strong>④ 上下文隔离</strong>：脏活/长上下文丢给独立 subagent，主 agent 只收<strong>精炼结果</strong>（见37章 isolate）。<br>
+      <strong>⑤ 协调与冲突</strong>：多个 agent 给出矛盾结论怎么办——投票、置信度加权、或一个仲裁 agent/人工。<strong>金融场景：风控 agent 有一票否决权。</strong><br>
+      <strong>⑥ 终止与兜底</strong>：设最大轮数 / 预算上限 / 超时，防止 agent 互相循环不收敛烧钱。
+    </div>
+    <p class="q">MAS 的典型失败模式（能说出来=有实战）</p>
+    <ul>
+      <li><strong>不收敛 / 互相甩锅</strong>：agent A 等 B、B 等 A，或反复改来改去。→ 加编排者 + 轮数上限。</li>
+      <li><strong>错误放大</strong>：上游 agent 一个幻觉，下游全建在错的基础上。→ 关键节点加校验/反思 agent。</li>
+      <li><strong>token/延迟爆炸</strong>：每多一个 agent 多一份上下文。→ 先问"单 agent + 工具能不能解决"。</li>
+      <li><strong>可观测性塌方</strong>：出错不知道是哪个 agent 哪一步。→ 全链路 <a href="../35_observability/index.html" style="color:var(--ac)">trace</a>，每个 agent 每步可回放。</li>
+    </ul>
+    <p class="note">参考实现范式：AutoGen（对话式多 agent）、CrewAI（角色+任务）、LangGraph（图/状态机式，最可控）、MetaGPT/ChatDev（SOP 流水线）。生产倾向 <strong>LangGraph 这类显式状态机</strong>，因为可控可审计。</p>
+  </section>
+
+  <section class="step">
+    <span class="step-label">缺口 3 · 认知架构</span>
+    <h2>目标导向 agent + 认知架构 + 趋势</h2>
+    <p class="q">"目标导向（goal-oriented）"agent 是什么意思？</p>
+    <p>不是"你给一句话它答一句"，而是 agent 持有一个<strong>目标</strong>，自己<strong>分解子目标、规划步骤、执行、根据反馈调整</strong>，直到目标达成或判定不可达。要素：<strong>目标表示</strong>（怎么描述"赚到 X 且回撤不超过 Y"）、<strong>规划</strong>（<a href="../10_agent/index.html" style="color:var(--ac)">ReAct vs Plan-and-Execute</a>）、<strong>反思/自纠</strong>（Reflexion：失败后总结教训再试）、<strong>停止条件</strong>（防无限追求）。</p>
+    <div class="worked">
+      <h4>认知架构：从 SOAR/ACT-R 到 LLM 时代的 CoALA</h4>
+      <strong>经典认知架构</strong>（SOAR、ACT-R，AI 几十年的老传统）：把智能体拆成<strong>感知 + 记忆（工作记忆/长期记忆）+ 决策循环 + 学习</strong>的固定结构。<br>
+      <strong>LLM 时代的对应</strong>：把 LLM 当"推理引擎"，外面套一层认知结构——<strong>CoALA</strong>（Cognitive Architectures for Language Agents）这套框架就是把 agent 拆成：<strong>记忆</strong>（工作记忆=上下文、长期记忆=向量库/<a href="../33_memory/index.html" style="color:var(--ac)">33章</a>）、<strong>动作空间</strong>（内部推理 + 外部工具）、<strong>决策循环</strong>（提议→评估→执行）。<br>
+      → 面试讲法：<strong>"LLM 提供推理和语言能力，认知架构提供记忆、规划、学习的骨架"</strong>——两者结合才是能长期运行的自主 agent，而不是一问一答的聊天机器人。Generative Agents（斯坦福小镇）是典型例子：记忆流 + 检索（相关性+新近度+重要性）+ 反思 + 规划。
+    </div>
+    <p class="q">AGI / 趋势怎么聊（JD 要求"关注前沿")</p>
+    <p>先点到几条主流方向、各说一句利弊：<strong>更长/无限上下文 vs context rot</strong>、<strong>推理模型（test-time compute）</strong>、<strong>更强的工具使用与 computer use</strong>(<a href="../39_computer_use/index.html" style="color:var(--ac)">39</a>)、<strong>agent 协议标准化</strong>(MCP/A2A，<a href="../38_agent_protocols/index.html" style="color:var(--ac)">38</a>)、<strong>世界模型 / 持续学习</strong>(<a href="../23_world_models/index.html" style="color:var(--ac)">23</a>)。关键是表达<strong>判断力</strong>——哪些能上生产、哪些还是 demo。</p>
+    <div class="worked">
+      <h4>我的押注：生成认知（Enactive AI）&gt; 世界模型</h4>
+      世界模型是一条路，但我更看好 <strong>2024 图灵奖得主 Richard Sutton</strong>（强化学习奠基人）和 Rafiee 的新论文 <strong>《Toward Enactive Artificial Intelligence》</strong> 提出的方向——<strong>生成认知 / enactive cognition</strong>。<br>
+      <strong>它批判什么</strong>：当前主流是"<strong>被动表征</strong>"——先输入、再处理、后行动，系统被动接收数据、试图在内部建一个完整的世界模型。问题是<strong>真实世界无限复杂、动态开放，有限的内部模型表征不完</strong>（世界模型这条路的天花板就在这）。<br>
+      <strong>它主张什么</strong>：① <strong>经验 ≠ 数据</strong>——真正的经验来自智能体和环境<strong>持续、实时、相互影响的互动</strong>，不是喂静态数据集；② <strong>感知-行动一体</strong>——感知本身是行动能力，靠动作改变输入，而非单向预测；③ <strong>自主性</strong>——目标和评价标准应源自<strong>自我维持（内在）</strong>，而不是全靠外部设定的奖励；④ <strong>具身性</strong>。<br>
+      <strong>为什么它比世界模型更适合加密交易场景</strong>：市场是<strong>非平稳、开放、对抗</strong>的环境——任何静态世界模型都会过时（正好对应缺口1说的 distribution shift）。enactive 的"<strong>从持续互动中学经验 + 内在评价（风险）驱动 + 持续适应</strong>"恰好贴合"市场天天变、必须实时适应"的现实。它也指出了纯 RL 的待进化处：<strong>从外部奖励 → 内在自我评估，从单任务 → 持续生存适应</strong>。<br>
+      → 一句话押注：<strong>能在真实市场里持续互动、自我评估、不断适应的 agent，比试图"建一个完整市场世界模型"的 agent 更可能落地。</strong>（落到工程仍是受限自主：内在自评 + 确定性风控 + 人审，不是放手让它自己交易。）
+    </div>
+  </section>
+
+  <section class="step">
+    <span class="step-label">缺口 4 · 框架全景</span>
+    <h2>JD 点名的框架，各是什么、怎么选</h2>
+    <table class="comparison">
+      <tr><th>框架</th><th>定位</th><th>什么时候用</th></tr>
+      <tr><td><strong>LangGraph</strong></td><td>图/状态机式 agent 编排（LangChain 出品）</td><td class="highlight">要<strong>可控、可审计、有循环/分支</strong>的生产 MAS——首选</td></tr>
+      <tr><td><strong>Langfuse</strong></td><td>LLM 可观测/评测平台（注意是 observability，不是编排）</td><td>trace、调试、评测、成本监控（见<a href="../35_observability/index.html" style="color:var(--ac)">35章</a>）</td></tr>
+      <tr><td><strong>AutoGPT</strong></td><td>早期全自主 agent demo</td><td>概念演示；<strong>生产太难控</strong>，面试要会说它的局限</td></tr>
+      <tr><td><strong>OpenAgents</strong></td><td>开源 agent 平台（数据/插件/web agent）</td><td>研究/参考，了解即可</td></tr>
+      <tr><td><strong>Dify</strong></td><td>低代码 LLM 应用/agent 编排平台</td><td>快速搭原型、给非工程团队用、可视化编排</td></tr>
+      <tr><td><strong>Coze</strong>（字节）</td><td>低代码 bot/agent 搭建平台</td><td>快速做对话 bot、插件生态；定制深度有限</td></tr>
+    </table>
+    <div class="callout"><strong>选型一句话：</strong>原型/给业务用 → Dify/Coze 低代码；生产级、要控制和审计 → <strong>LangGraph（编排）+ Langfuse（观测）</strong>自己搭；AutoGPT/OpenAgents 当<strong>思路参考</strong>不当生产底座。能讲清"为什么 Lead 岗的生产系统不会直接用 AutoGPT"（不可控、不可审计、token 失控、无法满足合规）就到位了。框架对比延伸 <a href="../34_frameworks/index.html" style="color:var(--ac)">第34章</a>。</div>
+  </section>
+
+  <section class="step">
+    <span class="step-label">缺口 5 · 加密领域 agent</span>
+    <h2>交易 / 风控 / 反欺诈 / 客服 + 合规</h2>
+    <div class="worked">
+      <h4>JD 点名的四类 agent，各自的设计要点</h4>
+      <strong>① 客户助手 agent</strong>：RAG(<a href="../09_rag/index.html" style="color:var(--ac)">09</a>) 接知识库/工单 + 工具(查订单/KYC状态) + 严格护栏(别乱承诺、别泄露他人数据)。KPI：解决率、转人工率、满意度。<br>
+      <strong>② 交易机器人</strong>：见缺口1——<strong>信号(模型/RL) + 确定性风控(仓位/限额/熔断) + 大额人审</strong>。绝不让 LLM 直接拍金额下单。KPI：风险调整后收益(夏普)、最大回撤、滑点。<br>
+      <strong>③ 风险检测 agent</strong>：实时监控仓位/敞口/异常行情，触发降仓/熔断/告警。要<strong>低延迟 + 高召回</strong>（宁可误报不可漏报），有<strong>一票否决权</strong>。<br>
+      <strong>④ 反欺诈 agent</strong>：盯异常交易/洗钱/盗号模式。LLM 擅长把零散信号<strong>串成可读的可疑叙事</strong>给风控员，但<strong>判定层要可解释、可审计</strong>（合规要求），不能黑箱。KPI：欺诈召回、误杀率、调查效率。
+    </div>
+    <p class="q">实时决策的工程约束</p>
+    <ul>
+      <li><strong>延迟</strong>：交易/风控是实时的，LLM 几百 ms~几秒的延迟可能不够 → 快路径用小模型/规则/缓存，LLM 走慢路径做解释和复杂判断。</li>
+      <li><strong>可扩展</strong>：高并发 → 见 <a href="../36_system_design/index.html" style="color:var(--ac)">36章</a>（异步、批处理、缓存 <a href="../25_caching_redis/index.html" style="color:var(--ac)">25</a>、模型路由）。</li>
+      <li><strong>安全</strong>：致命三件套、prompt 注入、工具最小权限、人审不可逆操作 → <a href="../30_guardrails_safety/index.html" style="color:var(--ac)">30章</a>。</li>
+    </ul>
+    <div class="callout callout-warn"><strong>合规（加密交易的硬约束，JD 明确写了）：</strong>① <strong>可审计</strong>——每个 agent 决策要有完整 trace 和理由，监管能查；② <strong>可解释</strong>——风控/反欺诈判定不能纯黑箱；③ <strong>人在环</strong>——大额/敏感动作必须人审；④ <strong>数据合规</strong>——KYC/AML、用户数据隔离、不跨域泄露；⑤ <strong>模型治理</strong>——版本、回滚、变更审批。讲方案时<strong>主动带上合规</strong>，这是 Lead 岗和普通工程师的区别。</div>
+  </section>
+
+  <section class="step">
+    <span class="step-label">横切 · 生命周期</span>
+    <h2>实验 / 模拟 / 持续学习 / KPI（JD 反复强调）</h2>
+    <div class="worked">
+      <h4>怎么定"可衡量的 KPI"并持续优化</h4>
+      <strong>① 先定 KPI 再开发</strong>（JD 原话"与团队确定可衡量 KPI"）：每类 agent 一组指标（上面列了），分<strong>质量(成功率/召回)、安全(误操作率/越权次数)、效率(延迟/成本/token)、业务(收益/解决率)</strong>。<br>
+      <strong>② 模拟/回测环境</strong>：上线前在<strong>沙盒/历史回放</strong>里跑（交易回测、用历史工单回放客服、用历史欺诈案例测反欺诈），别拿真实资金/用户试错。<br>
+      <strong>③ 评测体系</strong>：golden 集 + 任务成功率 + 轨迹评估 + LLM-as-judge(注意偏见) → <a href="../24_evaluation/index.html" style="color:var(--ac)">24章</a>。每次改动跑一遍防回归。<br>
+      <strong>④ 上线后持续学习</strong>：线上 A/B、收集真实失败案例补进 golden 集、定期重训/重调；<strong>有 trace 才能定位</strong>(<a href="../35_observability/index.html" style="color:var(--ac)">35章</a>)。<br>
+      <strong>⑤ 灰度 + 回滚</strong>：新策略小流量灰度、指标不达标自动回滚——金融场景这是底线。
+    </div>
+  </section>
+
+  <section class="concept">
+    <h2>面试会这么问（这岗最该背熟的）</h2>
+    <div class="interview-qa" onclick="this.classList.toggle('open')">
+      <div class="question">RL 决策智能体和 RLHF 有什么区别？交易里能直接用端到端 RL 吗？</div>
+      <div class="answer"><p><strong>RLHF</strong> 是用 RL 调语言模型输出的对齐/风格；<strong>RL 决策智能体</strong>是在序列决策环境里学策略(MDP：状态→动作→奖励)。交易里<strong>不建议纯端到端 RL 直接动钱</strong>：环境非平稳、奖励难设计(只奖赚钱会学成豪赌，要把回撤/夏普放进 reward)、在线探索=拿真钱试错(所以用 offline RL / 回测环境)、信用分配延迟、易过拟合历史。生产常见是 <strong>RL/预测出信号 + 确定性风控层(限额/熔断) + 大额人审</strong>，LLM 负责编排和解释。</p></div>
+    </div>
+    <div class="interview-qa" onclick="this.classList.toggle('open')">
+      <div class="question">怎么设计一个 MAS？角色冲突和不收敛怎么处理？</div>
+      <div class="answer"><p>六个决策点：<strong>拓扑</strong>(首选 orchestrator-worker，少用自由群聊)、<strong>按能力/权限/数据域划角色</strong>、<strong>结构化通信</strong>(防 context pollution)、<strong>上下文隔离</strong>(subagent 干脏活只回精炼结果)、<strong>冲突处理</strong>(投票/置信度/仲裁，金融里风控 agent 一票否决)、<strong>终止兜底</strong>(轮数/预算/超时上限)。不收敛靠编排者+轮数上限；错误放大靠关键节点加校验 agent；出问题靠全链路 trace 定位。先问"单 agent+工具能不能解决"，多 agent 约 15× token。</p></div>
+    </div>
+    <div class="interview-qa" onclick="this.classList.toggle('open')">
+      <div class="question">认知架构是什么？和直接用 LLM 有何不同？</div>
+      <div class="answer"><p>认知架构(SOAR/ACT-R，LLM 时代的 CoALA)给 agent 一个<strong>记忆+规划+决策循环+学习的骨架</strong>。LLM 提供推理和语言能力，认知架构提供<strong>长期记忆、规划、反思、持续学习</strong>的结构——两者结合才是能长期自主运行的 agent，而非一问一答。例子：Generative Agents 的记忆流(相关性+新近度+重要性检索)+反思+规划。</p></div>
+    </div>
+    <div class="interview-qa" onclick="this.classList.toggle('open')">
+      <div class="question">为什么生产级 agent 系统不直接用 AutoGPT？你会怎么选框架？</div>
+      <div class="answer"><p>AutoGPT 太自主、<strong>不可控、不可审计、token 易失控</strong>，满足不了金融合规。生产选型：要可控可审计的编排用 <strong>LangGraph</strong>(显式状态机)、观测/评测用 <strong>Langfuse</strong>；快速原型或给业务团队用 <strong>Dify/Coze</strong> 低代码；AutoGPT/OpenAgents 当思路参考不当生产底座。</p></div>
+    </div>
+    <div class="interview-qa" onclick="this.classList.toggle('open')">
+      <div class="question">设计一个加密交易所的反欺诈 agent，怎么做？合规怎么保证？</div>
+      <div class="answer"><p>实时监控异常交易/洗钱/盗号信号；LLM 擅长把零散信号<strong>串成可读的可疑叙事</strong>辅助风控员，但<strong>判定层要可解释、可审计</strong>(合规不能黑箱)。低延迟快路径(规则/小模型)+ 慢路径(LLM 复杂判断)。KPI：欺诈召回、误杀率、调查效率。合规五条：<strong>可审计(全 trace)、可解释、人在环(大额人审)、数据合规(KYC/AML/隔离)、模型治理(版本/回滚/审批)</strong>。</p></div>
+    </div>
+    <div class="interview-qa" onclick="this.classList.toggle('open')">
+      <div class="question">交易机器人的 KPI 怎么定？只看收益行不行？</div>
+      <div class="answer"><p>只看收益会逼出高风险策略。要看<strong>风险调整后收益(夏普比)、最大回撤、滑点、胜率、尾部风险</strong>。还要分层 KPI：质量(信号准确率)、安全(越权/误操作率)、效率(延迟/成本)、业务(净收益)。上线前回测+灰度，指标不达标自动回滚。</p></div>
+    </div>
+  </section>
+
+  <section class="concept">
+    <h2>别说错的话</h2>
+    <table class="comparison">
+      <tr><th>别这么说</th><th>为什么错</th></tr>
+      <tr><td class="bad">RLHF 就是 JD 说的强化学习决策智能体</td><td>RLHF 调的是语言模型对齐；决策智能体是 MDP 序列决策，两码事。</td></tr>
+      <tr><td class="bad">让 RL agent 端到端自主下单交易</td><td>非平稳+奖励难设计+在线探索=真亏钱；要信号+确定性风控+人审。</td></tr>
+      <tr><td class="bad">奖励就用"赚多少钱"</td><td>会学成豪赌；要把回撤/夏普/风险放进 reward。</td></tr>
+      <tr><td class="bad">agent 越多系统越强，多堆几个</td><td>每个多一份上下文，约 15× token，易不收敛/错误放大；先问单 agent 行不行。</td></tr>
+      <tr><td class="bad">Langfuse 是用来编排 agent 的</td><td>Langfuse 是<strong>可观测/评测</strong>平台；编排用 LangGraph。</td></tr>
+      <tr><td class="bad">生产直接用 AutoGPT 全自主跑</td><td>不可控/不可审计/token 失控，金融合规过不了。</td></tr>
+      <tr><td class="bad">反欺诈判定交给 LLM 黑箱出结果就行</td><td>合规要求可解释可审计；LLM 辅助串叙事，判定要可追溯+人在环。</td></tr>
+    </table>
+  </section>
+
+  <section class="sources">
+    <h2>Sources</h2>
+    <ul>
+      <li data-idx="1"><a href="../37_multi_agent/index.html">本站 — 多智能体系统（拓扑/隔离/token 代价）</a></li>
+      <li data-idx="2"><a href="../24_evaluation/index.html">本站 — Evaluation（KPI/golden 集/judge）</a></li>
+      <li data-idx="3"><a href="../30_guardrails_safety/index.html">本站 — Guardrails（注入/护栏/人在环）</a></li>
+      <li data-idx="4"><a href="../36_system_design/index.html">本站 — LLM System Design（可扩展/实时）</a></li>
+      <li data-idx="5">Rafiee &amp; Sutton — 《Toward Enactive Artificial Intelligence》（生成认知/enactive，2024 图灵奖得主 Sutton 新方向；批判"被动表征"、经验≠数据）</li>
+      <li data-idx="6">概念参考：Sutton OaK 架构 /《Era of Experience》、CoALA、Generative Agents、PPO / offline RL（公开文献，未逐条核实版本）</li>
+    </ul>
+  </section>
+
+  <nav class="page-nav">
+    <a href="../46_agent_wallet/index.html"><span class="nav-label">&larr; 上一篇</span><span class="nav-title">AI Agent 钱包行业格局</span></a>
+    <a class="next" href="../index.html"><span class="nav-label">回到目录 &rarr;</span><span class="nav-title">Index</span></a>
+  </nav>
+
+</div>
+</body>
+</html>

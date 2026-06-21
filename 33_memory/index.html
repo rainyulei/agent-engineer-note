@@ -1,0 +1,124 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Memory 记忆</title>
+  <link rel="stylesheet" href="../assets/style.css">
+  <style>
+    .worked{background:#161b22;border-left:3px solid var(--ac,#58a6ff);border-radius:0 8px 8px 0;padding:0.9rem 1.1rem;margin:1rem 0;font-size:0.92rem;}
+    .worked h4{margin:0 0 0.5rem;font-size:0.95rem;color:var(--ac,#58a6ff);}
+  </style>
+</head>
+<body>
+<div class="container">
+
+  <nav class="breadcrumb">
+    <a href="../index.html">Index</a>
+    <span class="sep">/</span>
+    <span>33 Memory 记忆</span>
+  </nav>
+
+  <header class="page-header">
+    <span class="tag tag-surface">应用开发</span>
+    <h1>Memory：让 agent 记住对话之外的事</h1>
+    <p class="subtitle">模型本身<strong>无状态</strong>——每次调用只看你这次喂进去的上下文，过去说的它本身不记得。要让 agent"有记忆"，是<strong>你在外面拼上下文</strong>拼出来的。这一章讲记忆有哪几种、长对话怎么不爆上下文、检索式记忆架构怎么搭。零公式、关键词锚定。</p>
+    <a class="depth-toggle" href="deep.html">更深一层：检索评分公式/MemGPT 架构/压缩策略/共享记忆 &rarr;</a>
+  </header>
+
+  <section class="step">
+    <span class="step-label">核心认知</span>
+    <h2>"记忆"是工程拼出来的，不是模型自带的</h2>
+    <p class="lead">每次请求，模型只能看到你这次放进 <a href="../01_transformer_overview/deep.html" style="color:var(--ac)">上下文窗口</a>的东西。所谓 agent 的记忆，本质是：<strong>把该记的存到外部（DB/Redis/向量库），下次需要时再取出来塞进上下文</strong>。这就是 <a href="../27_prompt_engineering/index.html" style="color:var(--ac)">context engineering</a> 的一部分。</p>
+  </section>
+
+  <section class="step">
+    <span class="step-label">分类</span>
+    <h2>记忆的几种类型</h2>
+    <table class="comparison">
+      <tr><th>类型</th><th>是什么</th><th>怎么存</th></tr>
+      <tr><td><strong>短期 / 工作记忆</strong></td><td>当前对话历史</td><td>直接放上下文；太长就<strong>滑动窗口</strong>或<strong>摘要压缩</strong></td></tr>
+      <tr><td><strong>长期记忆</strong></td><td>跨会话要记住的事实（用户偏好、过往结论）</td><td>存 DB / <a href="../31_embedding/index.html" style="color:var(--ac)">向量库</a>，用时按相关性 <a href="../09_rag/index.html" style="color:var(--ac)">检索</a>回来</td></tr>
+      <tr><td><strong>情景记忆（episodic）</strong></td><td>"上次类似任务怎么做的"具体经历</td><td>存事件记录，相似场景检索复用</td></tr>
+      <tr><td><strong>语义记忆（semantic）</strong></td><td>提炼出来的知识/事实</td><td>结构化存（如用户档案表）或知识库</td></tr>
+    </table>
+  </section>
+
+  <section class="step">
+    <span class="step-label">怎么管</span>
+    <h2>长对话怎么不爆上下文</h2>
+    <ul>
+      <li><strong>滑动窗口：</strong>只保留最近 N 轮，旧的丢掉——简单但会忘事。</li>
+      <li><strong>摘要压缩：</strong>把旧历史压成摘要，省 token 又留要点（agent 长跑常用，呼应 <a href="../10_agent/deep.html" style="color:var(--ac)">Agent 上下文管理</a>）。</li>
+      <li><strong>检索式记忆（memory + RAG）：</strong>历史/事实存外部，每轮只<strong>检索相关的几条</strong>放进上下文，而不是全带着。长期记忆的主流做法。</li>
+    </ul>
+    <div class="worked">
+      <h4>摘要压缩省多少（举个数）</h4>
+      聊了 30 轮、累计约 <strong>8000 token</strong> 历史。每轮都把全部历史重发，既贵又触发 <a href="../27_prompt_engineering/index.html" style="color:var(--ac)">lost in the middle</a>。<br>
+      做法：把前 25 轮压成<strong>一段 500 token 的摘要</strong>（"用户在做 X 项目、已确认偏好 A/B、待办是 C"），只保留最近 5 轮原文。<br>
+      → 上下文从 8000 降到约 <strong>2000 token</strong>，省 75%，关键结论还在。触发条件：token 超阈值就自动压一次。
+    </div>
+  </section>
+
+  <section class="step">
+    <span class="step-label">检索式记忆</span>
+    <h2>长期记忆架构：存什么、怎么取回</h2>
+    <p class="lead">长期记忆不能全塞上下文，要像 RAG 一样<strong>按需检索</strong>。经典架构（Generative Agents、MemGPT/Letta 一脉）大致是：</p>
+    <ul>
+      <li><strong>记忆流（memory stream）：</strong>把发生的事/学到的事实一条条存进外部库（带时间戳、embedding）。</li>
+      <li><strong>检索打分：</strong>每轮要用记忆时，不只看<strong>相关性</strong>（和当前话题的语义相似），还综合 <strong>新近度（recency）</strong> 和 <strong>重要性（importance）</strong> 打分，取 top 几条塞进上下文。</li>
+      <li><strong>反思 / 提炼（reflection）：</strong>定期把一堆零散记忆<strong>总结成更高层的结论</strong>（"用户多次提到预算紧"→存成"用户价格敏感"），存回去。</li>
+      <li><strong>分页（MemGPT 思路）：</strong>把上下文当"内存"、外部存储当"硬盘"，agent 自己决定把什么<strong>换入/换出</strong>——上下文满了就把旧的写出去，需要时再调回来，像操作系统的虚拟内存。</li>
+    </ul>
+    <div class="callout callout-warn"><strong>写记忆要有取舍：</strong>不是什么都存——存错/存噪声会<strong>污染未来检索</strong>（以后老把无关的旧事翻出来）。要决定<strong>记什么、何时更新（事实变了要改不是追加）、何时遗忘</strong>。"无脑全存"是新手常见错误。</div>
+    <div class="callout">常见误区："上下文窗口够大就不需要记忆管理了。" 错——窗口大≠该全塞（平方成本 + lost in the middle + <a href="../27_prompt_engineering/index.html" style="color:var(--ac)">context rot</a>），而且跨会话、跨设备的持久记忆本来就得外置。窗口大小和记忆系统是两件事。</div>
+  </section>
+
+  <section class="concept">
+    <h2>面试会这么问</h2>
+    <div class="interview-qa" onclick="this.classList.toggle('open')">
+      <div class="question">LLM 本身有记忆吗？agent 的"记忆"是怎么实现的？</div>
+      <div class="answer"><p>模型本身<strong>无状态</strong>，每次只看当次上下文。agent 的记忆是<strong>工程拼出来的</strong>：把该记的存到外部（DB/Redis/向量库），下次需要时检索出来塞回上下文。分短期（对话历史，放上下文）和长期（跨会话事实，存外部、按需检索取回）。所谓"它记得我"，是你每轮把相关记忆又喂回去了。</p></div>
+    </div>
+    <div class="interview-qa" onclick="this.classList.toggle('open')">
+      <div class="question">对话越来越长、要爆上下文了怎么办？</div>
+      <div class="answer"><p>三招：<strong>滑动窗口</strong>（只留最近 N 轮，简单但会忘）、<strong>摘要压缩</strong>（旧历史压成摘要，如 8000→2000 token 还留关键结论）、<strong>检索式记忆</strong>（历史存外部，每轮只检索相关几条回来）。长跑 agent 通常摘要+检索结合，token 超阈值就自动压一次。关键是把上下文当稀缺预算经营。</p></div>
+    </div>
+    <div class="interview-qa" onclick="this.classList.toggle('open')">
+      <div class="question">长期记忆怎么设计？检索时只看相关性够吗？</div>
+      <div class="answer"><p>像 RAG 一样把记忆存外部、按需检索。检索打分不止<strong>相关性</strong>，还综合 <strong>新近度</strong>（最近的更可能有用）和 <strong>重要性</strong>（关键事实优先）——这是 Generative Agents 的做法。再加<strong>反思</strong>（定期把零散记忆提炼成高层结论）、<strong>分页</strong>（MemGPT：上下文当内存、外存当硬盘，自己换入换出）。还要<strong>选择性写 + 会更新会遗忘</strong>，否则噪声污染检索。</p></div>
+    </div>
+    <div class="interview-qa" onclick="this.classList.toggle('open')">
+      <div class="question">上下文窗口够大是不是就不用记忆系统了？</div>
+      <div class="answer"><p>不是。窗口大也不该全塞——有平方成本、lost in the middle、context rot；更重要的是<strong>跨会话/跨设备的持久记忆</strong>必须外置存储，这和单次窗口大小是两回事。大窗口缓解短期压力，不替代长期记忆系统。</p></div>
+    </div>
+  </section>
+
+  <section class="concept">
+    <h2>别说错的话</h2>
+    <table class="comparison">
+      <tr><th>别这么说</th><th>为什么错</th></tr>
+      <tr><td class="bad">模型自己会记住之前的对话</td><td>模型无状态，是你把历史塞进上下文它才"记得"。</td></tr>
+      <tr><td class="bad">窗口够大就不用记忆管理</td><td>仍有成本/lost in middle/context rot，且跨会话记忆必须外置。</td></tr>
+      <tr><td class="bad">记忆就是把所有历史都存起来</td><td>乱存会污染检索；要选择性记、会更新会遗忘。</td></tr>
+      <tr><td class="bad">长期记忆检索只看语义相关性</td><td>还要综合新近度和重要性，并定期反思提炼。</td></tr>
+    </table>
+  </section>
+
+  <section class="sources">
+    <h2>Sources</h2>
+    <ul>
+      <li data-idx="1"><a href="https://arxiv.org/abs/2304.03442">Park et al., "Generative Agents（记忆流/检索/反思）", 2023</a></li>
+      <li data-idx="2"><a href="https://arxiv.org/abs/2310.08560">Packer et al., "MemGPT", 2023</a></li>
+      <li data-idx="3"><a href="https://www.anthropic.com/engineering/building-effective-agents">Anthropic — Building Effective Agents</a></li>
+    </ul>
+  </section>
+
+  <nav class="page-nav">
+    <a href="../32_tokenization/index.html"><span class="nav-label">&larr; 上一篇</span><span class="nav-title">Tokenization</span></a>
+    <a class="next" href="../34_frameworks/index.html"><span class="nav-label">下一篇 &rarr;</span><span class="nav-title">框架 / LangChain</span></a>
+  </nav>
+
+</div>
+</body>
+</html>

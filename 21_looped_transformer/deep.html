@@ -1,0 +1,225 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Looped Transformer Deep</title>
+  <link rel="stylesheet" href="../assets/style.css">
+</head>
+<body>
+<div class="container">
+
+  <nav class="breadcrumb">
+    <a href="../index.html">Index</a>
+    <span class="sep">/</span>
+    <a href="index.html">21 Looped Transformer</a>
+    <span class="sep">/</span>
+    <span>更深一层</span>
+  </nav>
+
+  <header class="page-header">
+    <span class="tag tag-deep">前沿 · 研究阶段</span>
+    <h1>Looped Transformer Deep：数学、机制与安全张力</h1>
+    <p class="subtitle">Surface 讲了"是什么/为什么有意思"。这里进入：循环共享层的梯度数学、Coconut 的训练细节、depth extrapolation 为什么能外推、和 CoT 的互补光谱、以及对齐安全的深层分析。</p>
+    <a class="depth-toggle" href="index.html">&larr; 返回 Surface</a>
+  </header>
+
+  <!-- §1 -->
+  <section class="step">
+    <span class="step-label">§1 数学</span>
+    <h2>Universal Transformer → Recurrent Depth</h2>
+
+    <h3>标准 Transformer vs 循环共享</h3>
+    <p>标准 L 层 Transformer：每层参数不同。</p>
+    <div class="math">h<sub>l</sub> = f<sub>l</sub>(h<sub>l-1</sub>),  l = 1, …, L</div>
+    <p>Looped Transformer：所有层共享同一组参数 θ，循环 N 次。</p>
+    <div class="math">h<sub>n</sub> = f<sub>θ</sub>(h<sub>n-1</sub>),  n = 1, …, N</div>
+    <p>参数量不随 N 增长——推理深度和参数量解耦。</p>
+
+    <h3>Universal Transformer (Dehghani 2018)</h3>
+    <p>首次提出共享层 + ACT（Adaptive Computation Time）：每个 position 学一个 halting probability p<sub>n</sub>，累积超过阈值就停。效果：简单 token 少算、难 token 多算。但训练不稳定（ACT 的 ponder loss 难调），且当时算力不够验证大规模。</p>
+
+    <h3>Recurrent Depth (Geiping et al. 2025)</h3>
+    <p>关键改进：<strong>训练时随机深度</strong>——每个 batch 随机抽 N ∈ [1, N_max]，模型必须在任意深度都给出合理输出。推理时可自由选择深度（深度外推）。</p>
+
+    <h3>梯度流问题</h3>
+    <p>循环 N 次 = 同一函数的 N 次复合。反向传播时：</p>
+    <div class="math">∂L/∂θ = Σ<sub>n=1..N</sub> (∏<sub>k=n+1..N</sub> ∂f/∂h<sub>k</sub>) · ∂f/∂θ</div>
+    <p>连乘项随 N 增大要么爆炸要么消失（和 RNN 的问题同源）。</p>
+    <table class="comparison">
+      <tr><th>解法</th><th>机制</th></tr>
+      <tr><td>权重归一化 / 谱归一化</td><td>约束 Jacobian ∂f/∂h 的谱半径 ≈ 1</td></tr>
+      <tr><td>残差连接 + LayerNorm</td><td>h<sub>n</sub> = h<sub>n-1</sub> + f(LN(h<sub>n-1</sub>))，梯度有直通路</td></tr>
+      <tr><td>随机深度训练</td><td>短路径提供低方差梯度信号</td></tr>
+      <tr><td>梯度裁剪 + 学习率预热</td><td>工程上防早期发散</td></tr>
+    </table>
+    <div class="callout">和 LSTM 的门机制对比：LSTM 用 forget gate 控制信息流通/遗忘，避免梯度消失。Looped Transformer 用残差 + 归一化达到类似效果，但不需要显式门——因为 attention 本身已经是一种动态选择性路由。</div>
+  </section>
+
+  <!-- §2 -->
+  <section class="step">
+    <span class="step-label">§2 Coconut</span>
+    <h2>连续思维链：机制与训练</h2>
+
+    <h3>核心机制</h3>
+    <p>标准 CoT：模型生成思维 token t<sub>1</sub>, t<sub>2</sub>, …，每个 token 经过 embedding → forward → decode。Coconut：不解码成 token，直接把最后一层的隐状态 h 作为下一步的"输入 embedding"回灌。</p>
+    <div class="math">标准：x → embed → forward → logits → sample → embed → forward → …
+Coconut：x → embed → forward → h<sub>last</sub> → [直接作为输入] → forward → … → 最终 decode</div>
+
+    <h3>训练方式</h3>
+    <p>使用特殊 token 标记"思维模式"的开始和结束：</p>
+    <div class="code-block">输入: [context] &lt;bot&gt; [continuous thoughts × K] &lt;eot&gt; [answer tokens]
+              ↑ 进入潜空间思维        ↑ 回到语言空间</div>
+    <p>&lt;bot&gt; 到 &lt;eot&gt; 之间：前向传播正常运行，但不解码成 token、不计算 language loss。只在 &lt;eot&gt; 之后的 answer 部分算 cross-entropy loss。梯度通过连续思维链反向传播回来——训练信号是"想完之后答对"。</p>
+
+    <h3>信息密度论证</h3>
+    <p>一个 token embedding ≈ d 维向量（如 4096 维），但只编码词表中一个离散选择（~log2(V) ≈ 17 bit）。连续隐状态可以编码 d 个浮点值的信息——理论带宽高几个数量级。所以"在向量里想"比"写成文字想"信息效率高得多。</p>
+
+    <h3>实验结果与局限</h3>
+    <table class="comparison">
+      <tr><th>维度</th><th>结果</th></tr>
+      <tr><td>逻辑/数学推理</td><td>在 ProntoQA、GSM8K 子集上比 no-CoT 高，接近显式 CoT</td></tr>
+      <tr><td>效率</td><td>思维步不生成 token → 不占输出 token 费用、不增加 KV Cache</td></tr>
+      <tr><td>局限</td><td>需要从头训练或大幅 fine-tune，不能直接用于已有模型；思维步数需预设或学习</td></tr>
+    </table>
+  </section>
+
+  <!-- §3 -->
+  <section class="step">
+    <span class="step-label">§3 外推</span>
+    <h2>Depth Extrapolation 与自适应计算</h2>
+
+    <h3>为什么训 8 圈、跑 32 圈能 work</h3>
+    <p>核心直觉：循环共享层是一个<strong>迭代精炼</strong>过程（iterative refinement）。每次循环是对表征的一次"修正"。如果这个修正是收敛的（每次修正幅度递减），那多跑几轮只是让它收敛得更好。</p>
+    <div class="math">‖h<sub>n+1</sub> - h<sub>n</sub>‖ → 0 as n → ∞ （不动点收敛）</div>
+    <p>随机深度训练保证模型在任意 n 都输出合理结果——这迫使每一步都是"当前最佳猜测"，额外的步数只是精炼。类比：DDPM 扩散模型也能在推理时跑更多/更少步数。</p>
+
+    <h3>ACT (Adaptive Computation Time)</h3>
+    <p>Graves 2016：每个 position 有一个可学习的 halting unit，输出 p<sub>n</sub> ∈ (0,1)。累积 Σp<sub>n</sub> > 1-ε 时停止该 position 的计算。Loss 加一个 ponder cost（鼓励少算）。</p>
+
+    <h3>现代变体</h3>
+    <table class="comparison">
+      <tr><th>方法</th><th>思路</th></tr>
+      <tr><td>Elastic Depth</td><td>训练时对每个 sample 随机跳过若干层；推理时按置信度选择深度</td></tr>
+      <tr><td>Mixture of Depths (Raposo 2024)</td><td>学习一个 router，为每个 token 决定"跳过这层"还是"经过这层"——简单 token 走浅路径、难 token 走深路径</td></tr>
+      <tr><td>Early Exit</td><td>每层后加 classifier，置信度够高就直接输出</td></tr>
+    </table>
+
+    <h3>与 test-time compute scaling 的关系</h3>
+    <p>传统 test-time compute：生成更多 CoT token（O1/R1 路线）。Looped 路线：不多生成 token，而是多跑循环。两者都是"推理时花更多算力"，但前者消耗 token（贵、可监控），后者消耗 FLOPs（便宜、不可监控）。</p>
+  </section>
+
+  <!-- §4 -->
+  <section class="step">
+    <span class="step-label">§4 互补</span>
+    <h2>和 CoT 的关系：光谱而非替代</h2>
+
+    <table class="comparison">
+      <tr><th>模式</th><th>推理发生在</th><th>可监控</th><th>Token 成本</th><th>适合</th></tr>
+      <tr><td>Direct (无思考)</td><td>单次前向</td><td>N/A</td><td>最低</td><td>简单抽取/分类</td></tr>
+      <tr><td>Latent (循环/Coconut)</td><td>隐空间多步</td><td class="warn">否</td><td>低（FLOPs 高）</td><td>空间推理、模式匹配、难以言语化的步骤</td></tr>
+      <tr><td>Explicit CoT</td><td>token 序列</td><td class="highlight">是</td><td>高</td><td>需要审计的推理、数学证明、可验证步骤</td></tr>
+    </table>
+
+    <h3>Hybrid 方案</h3>
+    <p>未来可能的架构：模型先在 latent 空间做"粗想"（几轮循环，低成本），然后在关键决策点切换到显式 token 输出可验证的步骤。类似人类"直觉判断 + 关键步骤写下来"。</p>
+
+    <h3>什么时候 latent 更好</h3>
+    <ul>
+      <li>中间步骤难以用文字表达（视觉推理、棋盘状态评估、3D 空间操作）</li>
+      <li>不需要向用户展示推理过程</li>
+      <li>成本敏感、但需要多步推理</li>
+    </ul>
+
+    <h3>什么时候 CoT 更好</h3>
+    <ul>
+      <li>推理链需要被审计（法律、医疗、金融决策）</li>
+      <li>需要人类在中间步骤介入纠正</li>
+      <li>安全敏感场景（必须监控模型在想什么）</li>
+    </ul>
+  </section>
+
+  <!-- §5 -->
+  <section class="step">
+    <span class="step-label">§5 安全</span>
+    <h2>可解释性与对齐的深层张力</h2>
+
+    <h3>对齐税 (Alignment Tax)</h3>
+    <p>显式 CoT 的一个"意外好处"：我们能读模型的思维草稿，检测它是否在——</p>
+    <ul>
+      <li><strong>欺骗性对齐：</strong>表面配合但内部策划不同目标</li>
+      <li><strong>奖励 hacking：</strong>找到评估指标的漏洞而非真正解决问题</li>
+      <li><strong>不安全规划：</strong>策划违反安全约束的多步行动</li>
+    </ul>
+    <p>Latent reasoning 把这一切藏进向量——我们失去了这个监控窗口。这不是假设性的担忧：OpenAI 的安全研究（chain-of-thought faithfulness）已经在研究"CoT 是否真实反映模型内部计算"，如果模型学会在隐空间里"真想"而在 CoT 里"表演"，监控就失效了。</p>
+
+    <h3>缓解方案（活跃研究）</h3>
+    <table class="comparison">
+      <tr><th>方法</th><th>思路</th><th>局限</th></tr>
+      <tr><td>Probing Classifiers</td><td>在隐状态上训线性探针，检测是否存在"危险意图"信号</td><td>只能检测已知类别；对抗训练可绕过</td></tr>
+      <tr><td>Sparse Autoencoders (SAE)</td><td>Anthropic 路线：用 SAE 把隐状态分解为可解释特征</td><td>规模化困难；不保证完备性</td></tr>
+      <tr><td>约束训练</td><td>强制部分关键推理步骤必须显式输出</td><td>哪些步骤"关键"需要预先定义</td></tr>
+      <tr><td>Representation Engineering</td><td>找到隐空间中"诚实/欺骗"方向，推理时读取</td><td>方向不唯一、不同层不同</td></tr>
+    </table>
+
+    <h3>核心张力</h3>
+    <p>效率 vs 可监控性的根本权衡：latent reasoning 越强大、越省钱，我们对模型内部推理的可见度就越低。这是整个 AI 安全领域在 2025-26 面对的关键未决问题之一。目前无完美解法——所以这类技术的部署节奏可能会被安全考量拖慢。</p>
+  </section>
+
+  <!-- §6 -->
+  <section class="concept">
+    <h2>面试深追问</h2>
+    <div class="interview-qa" onclick="this.classList.toggle('open')">
+      <div class="question">Recurrent Depth 训练时怎么处理梯度消失？和 LSTM 的门机制有什么关系？</div>
+      <div class="answer"><p>循环共享层的梯度包含 Jacobian ∂f/∂h 的连乘，N 大时易消失/爆炸。解法：<strong>残差直连</strong>（提供梯度 highway）、<strong>谱归一化</strong>（约束 Jacobian 谱半径 ≈ 1）、<strong>随机深度训练</strong>（短路径给低方差梯度）。和 LSTM 类比：LSTM 的 forget gate 控制信息/梯度的通断，Looped Transformer 的残差连接起类似作用，但不需显式门——attention 本身就是动态选择性路由，且 LayerNorm 稳定了每步的尺度。</p></div>
+    </div>
+    <div class="interview-qa" onclick="this.classList.toggle('open')">
+      <div class="question">Coconut 的 continuous thought 和直接加深网络有什么本质区别？</div>
+      <div class="answer"><p>加深网络 = 更多<strong>不同参数的层</strong>，参数线性增长，深度固定。Coconut = <strong>同一个网络反复跑</strong>，参数不涨，且每次输入是上一轮的<strong>完整隐状态</strong>（不是单 token embedding），信息带宽远大于 token 序列。本质区别：Coconut 是在<strong>同一表达能力</strong>下用迭代换深度，且迭代次数可变；加深网络是用更多参数买更复杂的单次变换。</p></div>
+    </div>
+    <div class="interview-qa" onclick="this.classList.toggle('open')">
+      <div class="question">如果你不能监控模型的推理过程（latent reasoning），怎么确保对齐？</div>
+      <div class="answer"><p>四条不完美的路：① <strong>Probing</strong>——在隐状态上训探针检测危险信号（但可被对抗）；② <strong>SAE 分解</strong>——把隐状态拆成可解释特征（规模化难）；③ <strong>约束训练</strong>——关键决策点强制输出显式 token（牺牲部分效率）；④ <strong>Representation Engineering</strong>——找"诚实方向"做运行时监控。目前没有银弹，实际部署可能需要 hybrid：大部分步骤 latent，高风险决策点强制 explicit。这是效率 vs 安全的根本权衡。</p></div>
+    </div>
+    <div class="interview-qa" onclick="this.classList.toggle('open')">
+      <div class="question">Depth extrapolation 为什么能工作？训 8 圈、跑 32 圈，信息从哪来？</div>
+      <div class="answer"><p>信息不是"凭空来"的，而是<strong>迭代精炼</strong>：每轮循环是对当前表征的一次修正，多跑几轮让修正收敛得更好（类似扩散模型多跑步骤）。随机深度训练保证模型在任意 n 都输出合理结果，额外步骤只是减小残差 ‖h<sub>n+1</sub> - h<sub>n</sub>‖。关键条件：映射 f 必须是收缩的（谱半径 &lt; 1），否则多跑会发散。所以不是"免费算力"，而是"花更多 FLOPs 让同一个函数迭代到更好的不动点"。</p></div>
+    </div>
+    <div class="interview-qa" onclick="this.classList.toggle('open')">
+      <div class="question">你觉得未来的推理模型会用 CoT 还是 latent reasoning？为什么？</div>
+      <div class="answer"><p>大概率是 <strong>hybrid</strong>：latent 做"低成本粗想"（快速直觉判断、模式识别），explicit CoT 在关键节点输出可验证步骤。原因：① 纯 CoT 太贵（每步一个 token）；② 纯 latent 不可监控，安全上过不了关。最终形态可能像人类：大部分思考是潜意识的（快、不可言说），关键决策写下来（慢、可审计）。哪些步骤 latent、哪些 explicit，可能由置信度或安全等级动态决定。</p></div>
+    </div>
+  </section>
+
+  <!-- §7 -->
+  <section class="concept">
+    <h2>别说错的话（Deep 级）</h2>
+    <table class="comparison">
+      <tr><th>别这么说</th><th>为什么错</th></tr>
+      <tr><td class="bad">Looped Transformer 训练简单，就是重复跑几次</td><td>梯度连乘导致不稳定，需要谱归一化/随机深度/特殊初始化等大量技巧</td></tr>
+      <tr><td class="bad">Coconut 可以直接应用到现有 LLM</td><td>需要从头训练或大幅 fine-tune（改变了输入/输出的信息格式），不是即插即用</td></tr>
+      <tr><td class="bad">Latent reasoning 没有安全问题</td><td>失去 CoT 监控窗口是真实的对齐风险，整个安全社区在讨论这个</td></tr>
+      <tr><td class="bad">Depth extrapolation 是免费算力</td><td>需要映射是收缩的才能收敛，否则发散；且多跑消耗 FLOPs</td></tr>
+    </table>
+  </section>
+
+  <!-- §8 -->
+  <section class="sources">
+    <h2>Sources</h2>
+    <ul>
+      <li data-idx="1"><a href="https://arxiv.org/abs/1807.03819">Dehghani et al., "Universal Transformers", 2018</a></li>
+      <li data-idx="2"><a href="https://arxiv.org/abs/2502.05171">Geiping et al., "Scaling Up Test-Time Compute with Latent Reasoning", 2025</a></li>
+      <li data-idx="3"><a href="https://arxiv.org/abs/2412.06769">Hao et al., "Training LLMs to Reason in a Continuous Latent Space (Coconut)", 2024</a></li>
+      <li data-idx="4"><a href="https://arxiv.org/abs/1603.08983">Graves, "Adaptive Computation Time for RNNs", 2016</a></li>
+      <li data-idx="5"><a href="https://arxiv.org/abs/2404.16710">Raposo et al., "Mixture of Depths", 2024</a></li>
+    </ul>
+  </section>
+
+  <nav class="page-nav">
+    <a href="../11_reasoning/deep.html"><span class="nav-label">&larr; 相关</span><span class="nav-title">Reasoning Deep</span></a>
+    <a class="next" href="../22_liquid_networks/index.html"><span class="nav-label">下一篇 &rarr;</span><span class="nav-title">液态神经网络</span></a>
+  </nav>
+
+</div>
+</body>
+</html>

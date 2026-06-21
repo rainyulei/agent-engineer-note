@@ -1,0 +1,123 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>结构化输出</title>
+  <link rel="stylesheet" href="../assets/style.css">
+  <style>
+    pre.code{background:#0d1117;border:1px solid #30363d;border-radius:8px;padding:1rem 1.1rem;overflow-x:auto;font-size:0.82rem;line-height:1.55;color:#e6edf3;margin:1rem 0;}
+    pre.code .c{color:#8b949e;} pre.code .k{color:#ff7b72;} pre.code .s{color:#a5d6ff;} pre.code .n{color:#79c0ff;}
+    .worked{background:#161b22;border-left:3px solid var(--ac,#58a6ff);border-radius:0 8px 8px 0;padding:0.9rem 1.1rem;margin:1rem 0;font-size:0.92rem;}
+    .worked h4{margin:0 0 0.5rem;font-size:0.95rem;color:var(--ac,#58a6ff);}
+  </style>
+</head>
+<body>
+<div class="container">
+
+  <nav class="breadcrumb">
+    <a href="../index.html">Index</a>
+    <span class="sep">/</span>
+    <span>29 结构化输出</span>
+  </nav>
+
+  <header class="page-header">
+    <span class="tag tag-surface">应用开发</span>
+    <h1>结构化输出：让模型稳定吐 JSON</h1>
+    <p class="subtitle">Agent 要把模型输出喂给下游代码（解析、调工具、入库），就得让它<strong>稳定产出固定格式</strong>。这一章讲清"受限解码"在 token 层面到底怎么逼出合法 JSON、给出 schema + 代码例、以及为什么开了它也还要校验重试。零公式、关键词锚定。</p>
+    <a class="depth-toggle" href="deep.html">更深一层：FSM/CFG 实现/Tool Calling 内部/Schema 设计 &rarr;</a>
+  </header>
+
+  <section class="step">
+    <span class="step-label">三档可靠性</span>
+    <h2>从"求它"到"逼它"</h2>
+    <table class="comparison">
+      <tr><th>方式</th><th>怎么做</th><th>可靠性</th></tr>
+      <tr><td>提示约束</td><td>prompt 里说"只输出 JSON、按这个 schema"</td><td>最弱：可能多话、漏字段、格式错</td></tr>
+      <tr><td><strong>JSON mode</strong></td><td>开 API 的 JSON 模式，保证输出是<strong>合法 JSON</strong></td><td>中：保证能 parse，但不保证字段对</td></tr>
+      <tr><td class="highlight"><strong>Structured Output / 受限解码</strong></td><td>给一个 <strong>schema（JSON Schema / Pydantic）</strong>，模型被强制按 schema 生成</td><td>强：字段、类型都对得上</td></tr>
+      <tr><td>工具调用（function calling）</td><td>把"要的结构"定义成工具参数 schema，模型按 schema 填</td><td>强：本质就是结构化输出（见 <a href="../10_agent/index.html" style="color:var(--ac)">Agent</a>）</td></tr>
+    </table>
+  </section>
+
+  <section class="step">
+    <span class="step-label">机制</span>
+    <h2>受限解码（constrained decoding）在 token 层面怎么逼出合法 JSON</h2>
+    <p class="lead">这是面试能体现深度的点。回忆 <a href="../28_sampling_decoding/index.html" style="color:var(--ac)">采样</a>：模型每一步是从"下一个词的概率分布"里挑。受限解码的做法是——<strong>在每一步采样前，把所有"会违反 schema 的 token 概率强行清零"，只允许合法的 token 被选中</strong>。</p>
+    <div class="worked">
+      <h4>走一遍</h4>
+      schema 要求输出 <code>{"age": &lt;整数&gt;}</code>。模型已经生成到 <code>{"age":</code>，下一个 token 该是什么？<br>
+      → 受限解码用一个<strong>语法/状态机（grammar / FSM）</strong>判断"此刻只允许数字或空格"，于是把词表里所有<strong>非数字</strong> token（字母、标点…）的概率<strong>设为 0</strong>，模型只能从数字里采。<br>
+      → 这样<strong>从机制上保证</strong>每一步都合法，而不是靠模型"自觉"按格式答。所以它比 JSON mode 更强——不只是"最后是合法 JSON"，而是"全程符合你给的 schema（字段名、类型、枚举、必填）"。
+    </div>
+    <pre class="code"><span class="c"># 用 Pydantic 定义 schema，让平台强制按它生成 + 自动校验</span>
+<span class="k">from</span> pydantic <span class="k">import</span> BaseModel
+<span class="k">from</span> enum <span class="k">import</span> Enum
+
+<span class="k">class</span> <span class="n">Sentiment</span>(str, Enum):
+    positive = <span class="s">"positive"</span>; negative = <span class="s">"negative"</span>; neutral = <span class="s">"neutral"</span>
+
+<span class="k">class</span> <span class="n">Review</span>(BaseModel):
+    sentiment: Sentiment        <span class="c"># 枚举：只能是这三个之一，模型没法自由发挥</span>
+    score: int                  <span class="c"># 类型：必须整数</span>
+    reasons: list[str]          <span class="c"># 数组</span>
+
+<span class="c"># 把 Review 作为 response schema 传给 API（受限解码）</span>
+<span class="c"># → 拿回来的一定能 Review(**resp) 解析，字段/类型/枚举都对</span></pre>
+  </section>
+
+  <section class="step">
+    <span class="step-label">实践</span>
+    <h2>怎么做才稳</h2>
+    <ul>
+      <li><strong>用 schema 而不是口头描述：</strong>JSON Schema / Pydantic 定义字段、类型、必填、枚举，让平台帮你约束 + 校验。</li>
+      <li><strong>枚举优于自由文本：</strong>能用固定选项（enum）就别让它自由写，从机制上杜绝跑偏（上面 Sentiment 就是）。</li>
+      <li><strong>低 <a href="../28_sampling_decoding/index.html" style="color:var(--ac)">temperature</a>：</strong>结构化任务别让它发挥。</li>
+      <li><strong>仍要校验 + 重试：</strong>见下面的坑——开了受限解码也不是万事大吉。</li>
+    </ul>
+    <div class="callout callout-warn"><strong>开了结构化输出也要校验重试，原因：</strong>① 受限解码保证<strong>格式/类型</strong>对，但<strong>语义不保证</strong>——age 可能填成 999、enum 选了合法但错误的值；② 模型可能因 max_tokens <strong>截断</strong>导致 JSON 不完整；③ 模型可能<strong>拒答（refusal）</strong>——安全策略下它返回的不是你的 schema 而是拒绝语，要单独处理这条分支；④ 复杂/深嵌套 schema 仍可能降低质量或失败。所以标准做法：<strong>schema 约束 + 解析校验 + 失败把错误回灌让它修</strong>（呼应 <a href="../10_agent/deep.html" style="color:var(--ac)">Agent 错误恢复</a>）。</div>
+  </section>
+
+  <section class="concept">
+    <h2>面试会这么问</h2>
+    <div class="interview-qa" onclick="this.classList.toggle('open')">
+      <div class="question">怎么让模型可靠输出 JSON？受限解码是怎么工作的？</div>
+      <div class="answer"><p>光靠 prompt 求不够稳（会多话、漏字段）。更稳的是 <strong>JSON mode</strong>（保证合法 JSON）和 <strong>结构化输出/受限解码</strong>。受限解码在 token 层面工作：<strong>每一步采样前，用语法/状态机把"会违反 schema 的 token"概率清零</strong>，模型只能从合法 token 里采——从机制上保证全程符合 schema（字段/类型/枚举/必填），不是靠模型自觉。这比"最后是合法 JSON"的 JSON mode 更强。</p></div>
+    </div>
+    <div class="interview-qa" onclick="this.classList.toggle('open')">
+      <div class="question">开了结构化输出，为什么还要校验和重试？</div>
+      <div class="answer"><p>因为受限解码只保证<strong>格式/类型</strong>，不保证<strong>语义</strong>（age 填 999、枚举选了合法但错误的值都可能）；还可能因 <strong>max_tokens 截断</strong>导致 JSON 不全、或模型<strong>拒答</strong>返回的不是 schema。所以仍要解析校验、失败把错误回灌让它修。结构化输出降低了格式错误，不等于结果一定对。</p></div>
+    </div>
+    <div class="interview-qa" onclick="this.classList.toggle('open')">
+      <div class="question">结构化输出和 function calling 什么关系？</div>
+      <div class="answer"><p>本质同源——function calling 就是让模型按<strong>工具参数的 schema</strong>产出结构化数据（底层也常用受限解码保证参数合法）。结构化输出是更通用的"按 schema 产出"，工具调用是其中"产出用来调某个工具的参数"的特例。</p></div>
+    </div>
+  </section>
+
+  <section class="concept">
+    <h2>别说错的话</h2>
+    <table class="comparison">
+      <tr><th>别这么说</th><th>为什么错</th></tr>
+      <tr><td class="bad">prompt 里写"只输出 JSON"就够稳</td><td>不够——会多话/漏字段；要 JSON mode 或受限解码 + 校验。</td></tr>
+      <tr><td class="bad">受限解码靠模型"努力遵守"格式</td><td>是 token 层面清零非法选项，从机制上保证，不靠自觉。</td></tr>
+      <tr><td class="bad">开了结构化输出就不用校验了</td><td>只保格式不保语义，还可能截断/拒答；该校验+重试。</td></tr>
+      <tr><td class="bad">结构化任务可以高 temperature</td><td>结构化要稳定，用低温度。</td></tr>
+    </table>
+  </section>
+
+  <section class="sources">
+    <h2>Sources</h2>
+    <ul>
+      <li data-idx="1"><a href="https://platform.openai.com/docs/guides/structured-outputs">OpenAI — Structured Outputs（受限解码）</a></li>
+      <li data-idx="2"><a href="https://docs.pydantic.dev/">Pydantic — Data validation</a></li>
+    </ul>
+  </section>
+
+  <nav class="page-nav">
+    <a href="../28_sampling_decoding/index.html"><span class="nav-label">&larr; 上一篇</span><span class="nav-title">采样与解码</span></a>
+    <a class="next" href="../30_guardrails_safety/index.html"><span class="nav-label">下一篇 &rarr;</span><span class="nav-title">Guardrails 与安全</span></a>
+  </nav>
+
+</div>
+</body>
+</html>

@@ -1,0 +1,202 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>采样与解码 — 更深一层</title>
+  <link rel="stylesheet" href="../assets/style.css">
+</head>
+<body>
+<div class="container">
+
+  <nav class="breadcrumb">
+    <a href="../index.html">Index</a>
+    <span class="sep">/</span>
+    <a href="index.html">28 采样与解码</a>
+    <span class="sep">/</span>
+    <span>更深一层</span>
+  </nav>
+
+  <header class="page-header">
+    <span class="tag tag-deep">Deep</span>
+    <h1>采样与解码：数学推导与高级解码策略</h1>
+    <p class="subtitle">温度 softmax 的熵分析、截断采样精确算法、Speculative Decoding 正确性证明、Beam Search 与约束解码、重复惩罚公式。</p>
+    <a class="depth-toggle" href="index.html">&larr; 返回 Surface</a>
+  </header>
+
+  <!-- Section 1: Softmax Temperature Math -->
+  <section class="step">
+    <span class="step-label">§1</span>
+    <h2>Softmax 温度的数学</h2>
+    <p>给定 logits 向量 z = (z₁, z₂, ..., z_V)，温度 T > 0 下的采样分布：</p>
+    <div class="math">p_i = exp(z_i / T) / Σⱼ exp(z_j / T)</div>
+    <p><strong>极限行为：</strong></p>
+    <div class="math">T → 0⁺: p = one-hot(argmax z)，退化为贪心<br>T → ∞: p → (1/V, 1/V, ..., 1/V)，退化为均匀分布</div>
+    <p><strong>熵与温度的关系：</strong>Shannon 熵 H(T) = -Σ p_i(T) log p_i(T)。H 关于 T 单调递增：</p>
+    <div class="math">dH/dT = (1/T²) · Var_p[z] ≥ 0</div>
+    <p>证明思路：对 H(T) 关于 T 求导，利用 ∂p_i/∂T = p_i(z̄ - z_i)/T²（其中 z̄ = Σp_j·z_j），展开得到 dH/dT = Var_p[z]/T² ≥ 0。等号当且仅当所有 logits 相等（已经是均匀分布）。</p>
+    <div class="callout"><strong>实践含义：</strong>温度是信息论意义上的"随机性旋钮"，精确控制输出分布的熵。T=0.7 约砍掉 30% 熵（相对于 T=1），T=1.5 约增加 40% 熵。不同模型的 logit scale 不同，所以"最佳温度"不可跨模型迁移。</div>
+  </section>
+
+  <!-- Section 2: Truncation Algorithms -->
+  <section class="step">
+    <span class="step-label">§2</span>
+    <h2>Top-p / Top-k / Min-p 精确算法</h2>
+    <div class="code-block"><pre><span class="c"># Top-p (Nucleus Sampling) 精确实现</span>
+def top_p_sample(logits, p=0.95, T=1.0):
+    probs = softmax(logits / T)
+    sorted_idx = argsort(probs, descending=True)
+    sorted_probs = probs[sorted_idx]
+    cumsum = cumulative_sum(sorted_probs)
+    <span class="c"># 找到累计概率首次 ≥ p 的位置</span>
+    cutoff = first_index_where(cumsum >= p)
+    <span class="c"># 保留 [0, cutoff] 的 token，其余置零</span>
+    mask = zeros_like(probs)
+    mask[sorted_idx[:cutoff+1]] = 1
+    filtered = probs * mask
+    return sample(filtered / sum(filtered))
+
+<span class="c"># Min-p: 砍掉低于 max_prob * min_p 的 token</span>
+def min_p_sample(logits, min_p=0.1, T=1.0):
+    probs = softmax(logits / T)
+    threshold = max(probs) * min_p
+    mask = (probs >= threshold)
+    filtered = probs * mask
+    return sample(filtered / sum(filtered))</pre></div>
+    <p><strong>Edge case：</strong>如果最高概率 token 已经 > p（如 p=0.9 但 top token 概率 0.95），top-p 只保留这一个 token，等价于 greedy。这是设计如此：模型越"确定"，采样越保守。</p>
+    <table class="comparison">
+      <tr><th>方法</th><th>优势</th><th>劣势/失败模式</th></tr>
+      <tr><td><strong>Top-k</strong></td><td>实现简单，计算开销最小</td><td>分布陡时仍保留 k 个噪声 token；分布平时 k 个可能不够</td></tr>
+      <tr><td><strong>Top-p</strong></td><td>自适应候选集大小</td><td>高温下分布极平时保留太多 token（几千个），长尾噪声仍存在</td></tr>
+      <tr><td><strong>Min-p</strong></td><td>高温下也能有效截断（阈值跟着 max prob 走）</td><td>模型极不确定时（max prob 很低）阈值也低，截断弱</td></tr>
+      <tr><td><strong>Mirostat</strong></td><td>直接控制输出困惑度，自动调整截断</td><td>实现复杂，参数含义不直观，在线调整有滞后</td></tr>
+    </table>
+    <p><strong>Mirostat 核心思想：</strong>不固定 p 或 k，而是设定目标困惑度 τ（如 5），每步动态调整截断参数使得实际输出困惑度趋向 τ。用 PID 控制器的思路：如果实际困惑度 > τ，收紧截断；< τ 则放松。这让输出质量"自稳"，不需要针对不同 prompt 调参。</p>
+  </section>
+
+  <!-- Section 3: Speculative Decoding -->
+  <section class="step">
+    <span class="step-label">§3</span>
+    <h2>Speculative Decoding 深入</h2>
+    <p><strong>核心流程：</strong>用小模型（draft model, 分布 q）自回归生成 K 个 token，然后大模型（target, 分布 p）一次 forward pass 同时验证所有 K 个 token。</p>
+    <p><strong>逐 token 接受/拒绝：</strong></p>
+    <div class="math">对第 i 个 draft token x_i:<br>接受概率 = min(1, p(x_i | x_{&lt;i}) / q(x_i | x_{&lt;i}))<br>若拒绝：从修正分布 p'(x) = max(0, p(x) - q(x)) / Z 重新采样</div>
+    <p><strong>正确性证明（输出分布 = target 分布）：</strong></p>
+    <div class="math">P(output = x) = q(x) · min(1, p(x)/q(x)) + [1 - Σ_y q(y)·min(1, p(y)/q(y))] · p'(x)<br>
+= q(x) · p(x)/q(x)  [当 p(x) ≤ q(x)] + q(x) · 1 · ... [当 p(x) > q(x)] + 余项<br>
+展开化简后 = p(x)  ∀x</div>
+    <p>关键洞察：接受时按 p/q 比例筛选（rejection sampling），拒绝后的修正分布精确补偿差值，二者叠加恰好恢复 p(x)。</p>
+    <p><strong>吞吐增益公式：</strong></p>
+    <div class="math">Speedup ≈ (1 - α^(K+1)) / ((1-α) · (c + K · c_draft / c_target))<br>其中 α = E[acceptance rate], c_draft/c_target = draft/target 单 token 时间比</div>
+    <p>典型场景：α≈0.8, K=5, draft 是 target 的 1/10 大小 → 2-3x 加速。</p>
+    <table class="comparison">
+      <tr><th>变体</th><th>Draft 来源</th><th>优势</th><th>劣势</th></tr>
+      <tr><td><strong>经典 Speculative</strong></td><td>独立小模型</td><td>通用，draft 可换</td><td>需要加载两个模型，显存占用</td></tr>
+      <tr><td><strong>Medusa</strong></td><td>target 模型加多个 head</td><td>不需额外模型，共享 KV cache</td><td>需要微调 head，且只能验证几个 token</td></tr>
+      <tr><td><strong>EAGLE</strong></td><td>target 的 hidden state 做 feature-level 预测</td><td>接受率高（feature 比 token 信息更丰富）</td><td>训练成本高，和 target 强耦合</td></tr>
+      <tr><td><strong>Lookahead</strong></td><td>Jacobi 迭代并行解码</td><td>无需 draft 模型</td><td>加速有限，强依赖 n-gram 重复</td></tr>
+    </table>
+  </section>
+
+  <!-- Section 4: Beam Search -->
+  <section class="step">
+    <span class="step-label">§4</span>
+    <h2>Beam Search 与约束解码</h2>
+    <p><strong>Beam Search 算法：</strong></p>
+    <div class="code-block"><pre>def beam_search(model, prompt, beam_width=5, max_len=100):
+    beams = [(prompt, 0.0)]  <span class="c"># (sequence, log_prob)</span>
+    for step in range(max_len):
+        candidates = []
+        for seq, score in beams:
+            logprobs = model.forward(seq)
+            top_k = logprobs.topk(beam_width)
+            for token, lp in top_k:
+                candidates.append((seq + token, score + lp))
+        <span class="c"># 保留得分最高的 beam_width 个</span>
+        beams = sorted(candidates, key=score)[-beam_width:]
+    <span class="c"># 长度归一化：score / len^α (α≈0.6-0.7)</span>
+    return max(beams, key=lambda b: b[1] / len(b[0])**0.6)</pre></div>
+    <p><strong>为什么 Chat/Agent 不用 Beam Search：</strong></p>
+    <ul>
+      <li><strong>多样性差：</strong>beam 之间高度重叠（共享前缀），输出千篇一律</li>
+      <li><strong>延迟 × beam_width：</strong>每步维护 B 条路径，对长输出来说 latency 和显存都乘 B</li>
+      <li><strong>不兼容流式：</strong>最终选哪条 beam 要等全部生成完，无法边生成边输出</li>
+      <li><strong>最大化 likelihood ≠ 最好回答：</strong>高概率序列往往空洞、重复（"neural text degeneration"）</li>
+    </ul>
+    <p><strong>Constrained Beam Search：</strong>在 beam 扩展时加约束，强制某些 token 必须出现、或序列必须匹配特定 pattern（如"输出必须包含 JSON 结构"）。这是 <a href="../29_structured_output/deep.html" style="color:var(--ac)">FSM 约束解码</a>的前身：FSM 把约束从"必须包含某些 token"泛化为"必须匹配一个正则/CFG"，且不需要 beam。</p>
+  </section>
+
+  <!-- Section 5: Penalty Formulas -->
+  <section class="step">
+    <span class="step-label">§5</span>
+    <h2>Repetition / Frequency / Presence Penalty 精确公式</h2>
+    <p>OpenAI API 的实现（在 softmax 之前修改 logits）：</p>
+    <div class="math">logit'[token] = logit[token] - frequency_penalty × count(token) - presence_penalty × 𝟙(count(token) > 0)</div>
+    <p>其中 count(token) 是该 token 在已生成文本中出现的次数。</p>
+    <table class="comparison">
+      <tr><th>参数</th><th>效果</th><th>典型值</th><th>伤害场景</th></tr>
+      <tr><td><strong>frequency_penalty</strong></td><td>按出现次数线性降低 logit，出现越多罚越狠</td><td>0.0-0.5</td><td>代码生成（变量名必须重复）、列表枚举</td></tr>
+      <tr><td><strong>presence_penalty</strong></td><td>只要出现过就罚固定量，鼓励引入新词</td><td>0.0-0.6</td><td>专有名词（"Kubernetes" 出现一次就被压低）</td></tr>
+      <tr><td><strong>repetition_penalty</strong> (HF)</td><td>除法而非减法：logit /= rep_penalty（正 logit 时降低，负 logit 时抬高）</td><td>1.0-1.3</td><td>语义上需要重复的场景</td></tr>
+    </table>
+    <p><strong>与 temperature 的交互：</strong>penalty 在 logit 层操作（softmax 之前），temperature 也在 logit 层操作。执行顺序：先加 penalty → 再除 T → softmax。因此低温会放大 penalty 的相对效果（差距被压尖），高温会稀释 penalty 效果。</p>
+    <div class="callout"><strong>工程建议：</strong>Agent tool-calling 场景通常 penalty 设 0，因为工具参数需要精确重复 JSON key 名、函数名等；加 penalty 会让模型回避重复同一个 key。</div>
+  </section>
+
+  <!-- Section 6: Interview Questions -->
+  <section class="concept">
+    <h2>面试深追问</h2>
+    <div class="interview-qa" onclick="this.classList.toggle('open')">
+      <div class="question">推导一下 temperature 对 softmax 分布熵的影响。</div>
+      <div class="answer"><p>H(T) = -Σ p_i(T) log p_i(T)，其中 p_i(T) = exp(z_i/T) / Z(T)。对 T 求导：dH/dT = (1/T²) · Var_p[z] = (1/T²) · (E_p[z²] - (E_p[z])²) ≥ 0。物理含义：温度越高，分布越接近均匀，熵单调递增。等号仅在所有 logit 相等时成立。这说明 T 是熵的<strong>单调映射</strong>，给定 logit 向量，T 和 H 一一对应（这就是 Mirostat"指定目标困惑度"的数学基础）：2^H = perplexity，控制 H 等价于控制 T。</p></div>
+    </div>
+    <div class="interview-qa" onclick="this.classList.toggle('open')">
+      <div class="question">Speculative Decoding 为什么能保证输出分布不变？证明一下。</div>
+      <div class="answer"><p>对任意 token x，其最终被输出的概率：P(x) = P(draft 生成 x) · P(接受 x) + P(draft 被拒绝) · P(修正分布采到 x)。<br>= q(x)·min(1, p(x)/q(x)) + (1 - Σ_y q(y)·min(1, p(y)/q(y))) · max(0, p(x)-q(x))/Z。<br>分两种情况：若 p(x)≤q(x)，第一项 = p(x)，第二项 = 0（修正分布对 x 为 0）→ P(x) = p(x)。若 p(x)>q(x)，第一项 = q(x)，第二项 = (1-β)·(p(x)-q(x))/(1-β) = p(x)-q(x)（其中 β=Σ min(p,q)）→ P(x) = q(x) + p(x) - q(x) = p(x)。两种情况都得到 P(x) = p(x)。证毕。</p></div>
+    </div>
+    <div class="interview-qa" onclick="this.classList.toggle('open')">
+      <div class="question">top-p=0.95 和 temperature=0.7 同时设，执行顺序是什么？先后不同结果会不同吗？</div>
+      <div class="answer"><p>标准实现顺序：<strong>先 temperature（logit/T）→ softmax → 再 top-p 截断 → 重归一化 → 采样</strong>。顺序不同结果<strong>会不同</strong>：如果先 top-p 再 temperature，截断是基于 T=1 的分布做的（截断集不同）；先 temperature 再 top-p，截断是基于 T=0.7 的更尖锐分布做的（候选更少）。实际效果：先降温再 top-p = 双重收紧（先压尖再砍尾），候选集更小、更保守。OpenAI/HuggingFace 都是"先 T 再 top-p"。</p></div>
+    </div>
+    <div class="interview-qa" onclick="this.classList.toggle('open')">
+      <div class="question">Mirostat 的思路和 top-p 有什么本质区别？</div>
+      <div class="answer"><p>Top-p 是<strong>开环控制</strong>：固定 p=0.95 不管当前输出质量如何。Mirostat 是<strong>闭环控制</strong>：设定目标困惑度 τ，每步测量实际困惑度并调整截断参数。差异类比：top-p 像"固定油门开度"（路况变了速度变），Mirostat 像"定速巡航"（自动调油门保持目标速度）。实际效果：Mirostat 在不同分布尖锐度的 token 上自动松紧，使输出质量更稳定；top-p 在分布极平时仍保留很多噪声 token。但 Mirostat 的缺点是调整有滞后（PID 需要几步才收敛），且目标 τ 的含义对用户不直观。</p></div>
+    </div>
+    <div class="interview-qa" onclick="this.classList.toggle('open')">
+      <div class="question">Beam Search 为什么不适合 chat/agent 场景？</div>
+      <div class="answer"><p>四个原因：① <strong>不兼容流式输出</strong>：最终选哪条 beam 要等全部生成完，无法边生成边给用户看（chat 基本需求）。② <strong>多样性差</strong>：beam 之间共享长前缀，输出同质化严重（Holtzman 2019 的"degeneration"问题）。③ <strong>延迟 ×B</strong>：每步维护 B 条路径，长输出下延迟和显存线性增长。④ <strong>高 likelihood ≠ 好回答</strong>：最大化序列概率倾向于产出安全但空洞的回答、重复短语。Chat 场景用 temperature + top-p 采样 + 重复惩罚更合适：有多样性、支持流式、单路径延迟低。</p></div>
+    </div>
+  </section>
+
+  <!-- Section 7: Don't Say Wrong Things -->
+  <section class="concept">
+    <h2>别说错的话（Deep 级）</h2>
+    <table class="comparison">
+      <tr><th>别这么说</th><th>为什么错</th></tr>
+      <tr><td class="bad">Speculative decoding 只是近似 target 分布</td><td>数学上严格等价：接受/拒绝 + 修正分布的组合精确恢复 p(x)，不是近似。</td></tr>
+      <tr><td class="bad">temperature 和 top-p 的顺序无所谓</td><td>先 T 后 top-p vs 先 top-p 后 T 截断集不同，结果不同。标准实现先 T 再 top-p。</td></tr>
+      <tr><td class="bad">repetition penalty 越大输出质量越好</td><td>过大会压制必须重复的词（变量名、专有名词），代码/技术场景尤其有害。</td></tr>
+      <tr><td class="bad">Beam search 只是比 sampling 慢一点</td><td>更根本的问题是多样性差和不兼容流式，不只是性能问题。</td></tr>
+    </table>
+  </section>
+
+  <!-- Section 8: Sources -->
+  <section class="sources">
+    <h2>Sources</h2>
+    <ul>
+      <li data-idx="1"><a href="https://arxiv.org/abs/1904.09751">Holtzman et al., "The Curious Case of Neural Text Degeneration" (Nucleus Sampling), 2019</a></li>
+      <li data-idx="2"><a href="https://arxiv.org/abs/2211.17192">Leviathan et al., "Fast Inference from Transformers via Speculative Decoding", 2022</a></li>
+      <li data-idx="3"><a href="https://arxiv.org/abs/2007.14966">Basu et al., "Mirostat: A Neural Text Decoding Algorithm", 2020</a></li>
+      <li data-idx="4"><a href="https://arxiv.org/abs/2401.10774">Li et al., "EAGLE: Speculative Sampling Requires Rethinking Feature Uncertainty", 2024</a></li>
+      <li data-idx="5"><a href="https://arxiv.org/abs/2401.10774">Cai et al., "Medusa: Simple LLM Inference Acceleration Framework with Multiple Decoding Heads", 2024</a></li>
+    </ul>
+  </section>
+
+  <nav class="page-nav">
+    <a href="../27_prompt_engineering/deep.html"><span class="nav-label">&larr; 上一篇</span><span class="nav-title">Prompt 工程 Deep</span></a>
+    <a class="next" href="../29_structured_output/deep.html"><span class="nav-label">下一篇 &rarr;</span><span class="nav-title">结构化输出 Deep</span></a>
+  </nav>
+
+</div>
+</body>
+</html>
